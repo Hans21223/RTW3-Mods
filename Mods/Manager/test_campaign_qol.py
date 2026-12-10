@@ -178,39 +178,75 @@ class QoLTests(unittest.TestCase):
             self.assertEqual(m.mem_read(form+0xe67,1)[0],0)             # FormShow's own store still runs
             self.assertEqual(m.mem_read(globe+i["rotate_button"],1)[0],2 if existing!=handler else 0)   # middle-drag pans
 
-    def test_invasions_close_only_main_home_regions(self):
-        i=self.info;thunk=0x1200000
-        def literal(m,address,value):
-            m.mem_write(address,struct.pack("<HHiI",1200,2,-1,len(value))+value.encode("utf-16-le")+b"\0\0")
-            return address+12
-        for value,name,home in ((5,"Ceylon",False),(200,"Southern France",False),(200,"Germany",True),(200,"Eastern USA",True),
-                                (100,"Germany",False),(200,"Java",True)):   # superstates: one home area a bloc
-            for item in i["invasions"]:
-                m=self.vm();m.mem_write(0x301000,self.blob);cursor=0x1301000;names=[]
-                for homeland in qol.HOMELANDS: names.append(literal(m,cursor,homeland));cursor+=0x80
-                text=literal(m,cursor,qol.HOMELAND_TEXT);possession=0x1302000
-                m.mem_write(possession+0x58,struct.pack("<i",value));m.mem_write(possession+0x54,struct.pack("<I",literal(m,0x1303000,name)))
-                m.mem_write(thunk,qol.invasion_thunk(thunk,item,names,text,i));shown=[]
-                def native(vm,address,size,_):
-                    if address==i["message"]:
-                        shown.append(vm.reg_read(UC_X86_REG_EAX));top=vm.reg_read(UC_X86_REG_ESP)
-                        vm.reg_write(UC_X86_REG_EIP,struct.unpack("<I",vm.mem_read(top,4))[0]);vm.reg_write(UC_X86_REG_ESP,top+4)
-                m.hook_add(UC_HOOK_CODE,native)
-                m.reg_write(UC_X86_REG_EAX,possession);m.reg_write(UC_X86_REG_ESP,0x1508000)
-                end=self.execute(m,thunk,item["ok"],item["end"])
-                self.assertEqual((end,shown),(item["end"],[text]) if home else (item["ok"],[]),(value,name))
-                self.assertEqual(m.reg_read(UC_X86_REG_ESP),0x1508000)
+    def install_protected(self,m,info=None,addr=0x1205000):
+        info = self.info if info is None else info
+        src = qol.HOMELANDS if info["settings"]["allow_semi_home_invasions"] else qol.SEMI_HOMES
+        names=[]; cursor=0x1301000
+        for n in src: names.append(self.literal(m,cursor,n)); cursor+=0x80
+        m.mem_write(addr,qol.is_protected_thunk(addr,names,info))
+        return addr, cursor
 
-    def test_peace_terms_offer_big_possessions_but_not_main_home_regions(self):
-        i=self.info;thunk=0x1200000
-        for value,name,offered in ((5,"Ceylon",True),(10,"Malta",True),(15,"Western Australia",True),
-                                   (200,"Southern France",True),(200,"Germany",False),(200,"Java",False)):
-            for item in i["peace"]:
-                m=self.vm();m.mem_write(0x301000,self.blob);names=self.homelands(m);possession=0x1302000
+    def test_tier1_protects_all_homelands_and_semi_homes_by_default(self):
+        i=self.info; thunk=0x1200000
+        cases = (
+            (5,"Ceylon",False),(8,"The Netherlands",False),(15,"Western Australia",False),(40,"India",False),
+            (60,"Egypt",False),(100,"United Kingdom",False),(200,"Germany",True),(200,"Eastern USA",True),
+            (200,"Java",True),(200,"Northern Russia",True),
+            (200,"Southern France",True),(60,"Southern France",True),(100,"Western USA",True),
+            (80,"Gulf coast",True),(40,"Eastern Spain",True),(40,"Italian East Coast",True),
+            (80,"Southeastern seaboard",True),(60,"Eastern Germany",True),(60,"Russian Far East",True),
+            (100,"Southern China",True),
+        )
+        for value,name,blocked in cases:
+            for item in i["invasions"]:
+                m=self.vm(); m.mem_write(0x301000,self.blob)
+                prot, cursor = self.install_protected(m, i)
+                text=self.literal(m,cursor,qol.HOMELAND_TEXT); possession=0x1302000
                 m.mem_write(possession+0x58,struct.pack("<i",value))
                 m.mem_write(possession+0x54,struct.pack("<I",self.literal(m,0x1303000,name)))
-                m.mem_write(thunk,qol.peace_thunk(thunk,item,names,i))
-                m.reg_write(UC_X86_REG_EBX,possession);m.reg_write(UC_X86_REG_ESP,0x1508000)
+                m.mem_write(thunk,qol.invasion_thunk(thunk,item,prot,text,i)); shown=[]
+                def native(vm,address,size,_):
+                    if address==i["message"]:
+                        shown.append(vm.reg_read(UC_X86_REG_EAX)); top=vm.reg_read(UC_X86_REG_ESP)
+                        vm.reg_write(UC_X86_REG_EIP,struct.unpack("<I",vm.mem_read(top,4))[0]); vm.reg_write(UC_X86_REG_ESP,top+4)
+                m.hook_add(UC_HOOK_CODE,native)
+                m.reg_write(UC_X86_REG_EAX,possession); m.reg_write(UC_X86_REG_ESP,0x1508000)
+                end=self.execute(m,thunk,item["ok"],item["end"])
+                self.assertEqual((end,shown),(item["end"],[text]) if blocked else (item["ok"],[]),(value,name))
+                self.assertEqual(m.reg_read(UC_X86_REG_ESP),0x1508000)
+        # Opt-in allow_semi_home_invasions=1 reopens semi-homes while keeping Value==200 HOMELANDS protected
+        opt = qol.discover(self.blob, 0x301000, {"allow_semi_home_invasions": 1})
+        for value,name,blocked in ((200,"Southern France",False),(200,"Germany",True),(100,"Germany",False)):
+            item = opt["invasions"][0]
+            m=self.vm(); m.mem_write(0x301000,self.blob)
+            prot, cursor = self.install_protected(m, opt)
+            text=self.literal(m,cursor,qol.HOMELAND_TEXT); possession=0x1302000
+            m.mem_write(possession+0x58,struct.pack("<i",value))
+            m.mem_write(possession+0x54,struct.pack("<I",self.literal(m,0x1303000,name)))
+            m.mem_write(thunk,qol.invasion_thunk(thunk,item,prot,text,opt))
+            def native2(vm,address,size,_):
+                if address==opt["message"]:
+                    top=vm.reg_read(UC_X86_REG_ESP)
+                    vm.reg_write(UC_X86_REG_EIP,struct.unpack("<I",vm.mem_read(top,4))[0]); vm.reg_write(UC_X86_REG_ESP,top+4)
+            m.hook_add(UC_HOOK_CODE,native2)
+            m.reg_write(UC_X86_REG_EAX,possession); m.reg_write(UC_X86_REG_ESP,0x1508000)
+            end=self.execute(m,thunk,item["ok"],item["end"])
+            self.assertEqual(end, item["end"] if blocked else item["ok"], ("opt-in",value,name))
+        # Native home-area blockade checks (0x6E6351, 0x6F6172) are NOT in INVASION patch specs
+        for item in qol.INVASION: self.assertNotIn("blockade", item)
+
+    def test_peace_terms_offer_tier2_colonies_and_block_homelands_and_semi_homes(self):
+        i=self.info; thunk=0x1200000
+        for value,name,offered in ((5,"Ceylon",True),(10,"Malta",True),(15,"Western Australia",True),
+                                   (40,"India",True),(25,"South Afriica",True),(60,"Egypt",True),
+                                   (200,"Southern France",False),(60,"Southern France",False),
+                                   (200,"Western USA",False),(200,"Germany",False),(200,"Java",False)):
+            for item in i["peace"]:
+                m=self.vm(); m.mem_write(0x301000,self.blob); prot,_=self.install_protected(m,i); possession=0x1302000
+                m.mem_write(possession+0x58,struct.pack("<i",value))
+                m.mem_write(possession+0x54,struct.pack("<I",self.literal(m,0x1303000,name)))
+                m.mem_write(thunk,qol.peace_thunk(thunk,item,prot,i))
+                m.reg_write(UC_X86_REG_EBX,possession); m.reg_write(UC_X86_REG_ESP,0x1508000)
                 end=self.execute(m,thunk,item["ok"],item["skip"])
                 self.assertEqual(end,item["ok"] if offered else item["skip"],(value,name,hex(item["site"])))
                 self.assertEqual((m.reg_read(UC_X86_REG_ESP),m.reg_read(UC_X86_REG_EBX)),(0x1508000,possession))
@@ -218,101 +254,197 @@ class QoLTests(unittest.TestCase):
         for item,original in zip(i["peace"],("837b580b0f8d1d010000","837b580b7d7d")):
             self.assertEqual(blob[item["site"]-0x301000:item["site"]-0x301000+item["size"]].hex(),original)
 
-    def test_invasion_range_opens_big_possessions_to_the_player_buttons_only(self):
-        i=self.info;thunk=0x1200000;item=i["invasion_range"];frame=0x1509000
-        def literal(m,address,value):
-            m.mem_write(address,struct.pack("<HHiI",1200,2,-1,len(value))+value.encode("utf-16-le")+b"\0\0")
-            return address+12
-        for value,name,caller,opened in ((5,"Ceylon",0x7c9381,True),(200,"Southern France",item["players"][0],True),
-                                         (200,"Southern France",0x7c937b,False),(200,"Germany",item["players"][1],False)):
-            m=self.vm();m.mem_write(0x301000,self.blob);cursor=0x1301000;names=[]
-            for homeland in qol.HOMELANDS: names.append(literal(m,cursor,homeland));cursor+=0x80
-            possession=0x1302000
-            m.mem_write(possession+0x58,struct.pack("<i",value));m.mem_write(possession+0x54,struct.pack("<I",literal(m,0x1303000,name)))
-            m.mem_write(frame-0xc,struct.pack("<I",possession));m.mem_write(frame+4,struct.pack("<I",caller))
-            m.mem_write(thunk,qol.range_thunk(thunk,item,names,i))
-            m.reg_write(UC_X86_REG_EBP,frame);m.reg_write(UC_X86_REG_ESP,0x1508000)
+    def test_invasion_range_whitelists_ui_and_turn_time_0x7c96fb_for_tier2(self):
+        i=self.info; thunk=0x1200000; item=i["invasion_range"]; frame=0x1509000
+        self.assertIn(0x7C96FB, item["players"])
+        for value,name,caller,opened in ((5,"Ceylon",0x7c9381,True),(40,"India",item["players"][0],True),
+                                         (40,"India",0x7C96FB,True),(40,"India",0x7c937b,False),
+                                         (200,"Southern France",0x7C96FB,False),(200,"Germany",item["players"][1],False)):
+            m=self.vm(); m.mem_write(0x301000,self.blob); prot,_=self.install_protected(m,i); possession=0x1302000
+            m.mem_write(possession+0x58,struct.pack("<i",value))
+            m.mem_write(possession+0x54,struct.pack("<I",self.literal(m,0x1303000,name)))
+            m.mem_write(frame-0xc,struct.pack("<I",possession)); m.mem_write(frame+4,struct.pack("<I",caller))
+            m.mem_write(thunk,qol.range_thunk(thunk,item,prot,i))
+            m.reg_write(UC_X86_REG_EBP,frame); m.reg_write(UC_X86_REG_ESP,0x1508000)
             end=self.execute(m,thunk,item["ok"],item["zero"])
             self.assertEqual(end,item["ok"] if opened else item["zero"],(value,name,hex(caller)))
             self.assertEqual(m.reg_read(UC_X86_REG_ESP),0x1508000)
-
-    def homelands(self,m):
-        names=[];cursor=0x1301000
-        for homeland in qol.HOMELANDS: names.append(self.literal(m,cursor,homeland));cursor+=0x80
-        return names
 
     def literal(self,m,address,value):
         m.mem_write(address,struct.pack("<HHiI",1200,2,-1,len(value))+value.encode("utf-16-le")+b"\0\0")
         return address+12
 
-    def test_neutral_and_big_possessions_get_the_invasion_target_button(self):
-        i=self.info;thunk=0x1200000;item=i["colony"]
-        for owner,relation,value,name,enabled in ((0,0,10,"Finland",1),(1,50,10,"Ceylon",1),(1,50,200,"Southern France",1),
-                                                  (1,50,200,"Germany",0),(1,30,5,"Ceylon",0)):
-            m=self.vm();m.mem_write(0x301000,self.blob);names=self.homelands(m);possession,nation=0x1302000,0x1304000
-            m.mem_write(possession+0x61,struct.pack("<I",nation if owner else 0));m.mem_write(nation+0x256,struct.pack("<i",relation))
-            m.mem_write(possession+0x58,struct.pack("<i",value));m.mem_write(possession+0x54,struct.pack("<I",self.literal(m,0x1303000,name)))
-            m.mem_write(thunk,qol.target_button_thunk(thunk,item,names,i))
-            m.reg_write(UC_X86_REG_EBX,possession);m.reg_write(UC_X86_REG_ESP,0x1508000)
+    def test_target_button_allows_tier2_at_war_and_neutrals_only_in_peace(self):
+        i=self.info; thunk=0x1200000; at_war_stub=0x1210000; item=dict(i["colony"],at_war=at_war_stub)
+        for owner,at_war,relation,value,name,enabled in (
+                (0,0,0,8,"The Netherlands",1),(0,1,0,8,"The Netherlands",0),   # neutral: peace only, blocked at war!
+                (0,0,0,4,"Chile",1),(0,1,0,4,"Chile",0),
+                (1,1,50,40,"India",1),(1,1,50,25,"South Afriica",1),           # Tier 2 at war: enabled
+                (1,1,50,200,"Southern France",0),(1,1,50,60,"Southern France",0), # Tier 1 semi-home: disabled
+                (1,1,50,200,"Germany",0),(1,0,30,5,"Ceylon",0)):
+            m=self.vm(); m.mem_write(0x301000,self.blob); prot,_=self.install_protected(m,i)
+            m.mem_write(at_war_stub,b"\xb8"+struct.pack("<I",at_war)+b"\xc3")
+            possession,nation=0x1302000,0x1304000
+            m.mem_write(possession+0x61,struct.pack("<I",nation if owner else 0))
+            m.mem_write(nation+0x256,struct.pack("<i",relation))
+            m.mem_write(possession+0x58,struct.pack("<i",value))
+            m.mem_write(possession+0x54,struct.pack("<I",self.literal(m,0x1303000,name)))
+            m.mem_write(thunk,qol.target_button_thunk(thunk,item,prot,i))
+            m.reg_write(UC_X86_REG_EBX,possession); m.reg_write(UC_X86_REG_ESP,0x1508000)
             self.execute(m,thunk,item["ui_set"])
-            self.assertEqual(m.reg_read(UC_X86_REG_EDX)&0xff,enabled,(owner,relation,value,name))
+            self.assertEqual(m.reg_read(UC_X86_REG_EDX)&0xff,enabled,(owner,at_war,relation,value,name))
             self.assertEqual(m.reg_read(UC_X86_REG_ESP),0x1508000)
 
-    def test_turn_time_invasion_keeps_big_targets_and_lands_on_neutral_ones(self):
-        i=self.info;thunk=0x1200000;main,player,nation,possession,slot,frame=0x1305000,0x1306000,0x1304000,0x1302000,0x1307000,0x1509000
-        stubs=dict(weather=0x1210000,blockade=0x1210100,strength=0x1210200);item=dict(i["colony"],**stubs)
-        target=lambda m:struct.unpack("<I",m.mem_read(main+0x4a8c,4))[0]
-        for owner,relation,value,name,weather,blockaded,port,strength,enemy,end in (
-                (1,30,5,"Ceylon",1,0,1,50,0,"skip"),(1,50,10,"Ceylon",1,0,1,50,0,"proceed"),
-                (1,50,200,"Southern France",1,0,1,50,0,"proceed"),(1,50,200,"Germany",1,0,1,50,0,"skip"),
-                (0,0,3,"Finland",0,0,1,50,0,"weather_delay"),(0,0,3,"Finland",1,1,0,50,0,"blockade_delay"),
-                (0,0,3,"Finland",1,1,1,50,0,"landed"),(0,0,3,"Finland",1,0,1,7,0,"force_delay"),
-                (0,0,3,"Finland",1,0,1,50,50,"force_delay"),(0,0,3,"Finland",1,0,1,50,49,"landed")):
-            m=self.vm();m.mem_write(0x301000,self.blob);names=self.homelands(m)
-            for key,result in (("weather",weather),("blockade",port),("strength",strength)):
-                m.mem_write(stubs[key],b"\xb8"+struct.pack("<I",result)+b"\xc3")
-            m.mem_write(item["minimum"],struct.pack("<i",3))   # minimum force 3: more than 7 needed
-            m.mem_write(main+0x3204,struct.pack("<I",player));m.mem_write(player+0x1c5,bytes([blockaded]))
-            m.mem_write(main+0x4a8c,struct.pack("<I",possession));m.mem_write(slot,struct.pack("<I",possession))
-            m.mem_write(possession+0x61,struct.pack("<I",nation if owner else 0));m.mem_write(nation+0x256,struct.pack("<i",relation))
-            m.mem_write(possession+0x58,struct.pack("<i",value));m.mem_write(possession+0x54,struct.pack("<I",self.literal(m,0x1303000,name)))
-            m.mem_write(frame-0x1c,struct.pack("<i",enemy))
-            m.mem_write(thunk,qol.turn_thunk(thunk,item,names,i))
-            for reg,v in ((UC_X86_REG_EBX,main),(UC_X86_REG_ESI,slot),(UC_X86_REG_EBP,frame),(UC_X86_REG_ESP,0x1508000)): m.reg_write(reg,v)
-            ends=[item[k] for k in ("skip","proceed","weather_delay","blockade_delay","force_delay","landed")]
-            self.assertEqual(self.execute(m,thunk,*ends),item[end],(owner,relation,value,name,end))
-            self.assertEqual(target(m),0 if name=="Germany" else possession)
-            self.assertEqual((m.reg_read(UC_X86_REG_ESP),m.reg_read(UC_X86_REG_EBX),m.reg_read(UC_X86_REG_ESI),m.reg_read(UC_X86_REG_EBP)),
-                             (0x1508000,main,slot,frame))
+    def test_wartime_turn_thunk_allows_tier2_and_blocks_free_neutral_grabs(self):
+        i=self.info; thunk=0x1200000; item=i["colony"]
+        main,nation,possession,slot=0x1305000,0x1304000,0x1302000,0x1307000
+        for owner,relation,value,name,end,cleared in (
+                (0,0,8,"The Netherlands","skip",False),   # Neutral skipped at war (no free wartime grab)
+                (1,30,5,"Ceylon","skip",False),
+                (1,50,40,"India","proceed",False),
+                (1,50,25,"South Afriica","proceed",False),
+                (1,50,200,"Southern France","skip",True),
+                (1,50,200,"Germany","skip",True)):
+            m=self.vm(); m.mem_write(0x301000,self.blob); prot,_=self.install_protected(m,i)
+            m.mem_write(main+0x4a8c,struct.pack("<I",possession)); m.mem_write(slot,struct.pack("<I",possession))
+            m.mem_write(possession+0x61,struct.pack("<I",nation if owner else 0))
+            m.mem_write(nation+0x256,struct.pack("<i",relation))
+            m.mem_write(possession+0x58,struct.pack("<i",value))
+            m.mem_write(possession+0x54,struct.pack("<I",self.literal(m,0x1303000,name)))
+            m.mem_write(thunk,qol.turn_thunk(thunk,item,prot,i))
+            for reg,v in ((UC_X86_REG_EBX,main),(UC_X86_REG_ESI,slot),(UC_X86_REG_ESP,0x1508000)): m.reg_write(reg,v)
+            self.assertEqual(self.execute(m,thunk,item["skip"],item["proceed"]),item[end],(owner,value,name))
+            self.assertEqual(struct.unpack("<I",m.mem_read(main+0x4a8c,4))[0], 0 if cleared else possession)
 
-    def test_landing_on_a_neutral_possession_makes_it_the_players(self):
-        i=self.info;thunk=0x1200000;item=i["colony"];main,player,slot,possession=0x1305000,0x1306000,0x1307000,0x1302000
-        assign=0x1210000;info=dict(i,string_assign=assign)
-        for owner,expected,end in ((0,player,item["success_done"]),(0x1308000,0x1308000,item["success_native"])):
-            m=self.vm();m.mem_write(assign,b"\x89\x10\xc3")   # stub: [EAX] := EDX
-            name=self.literal(m,0x1303000,"Japan");m.mem_write(player+4,struct.pack("<I",name))
-            m.mem_write(possession+0x61,struct.pack("<I",owner));m.mem_write(possession+0x75,struct.pack("<i",-1))
-            m.mem_write(main+0x3204,struct.pack("<I",player));m.mem_write(slot,struct.pack("<I",possession))
-            m.mem_write(thunk,qol.colony_thunk(thunk,item,info))
-            m.reg_write(UC_X86_REG_EBX,main);m.reg_write(UC_X86_REG_ESI,slot);m.reg_write(UC_X86_REG_ESP,0x1508000)
-            self.assertEqual(self.execute(m,thunk,item["success_native"],item["success_done"]),end)
-            owner_now,invaded,saved=struct.unpack("<IiI",m.mem_read(possession+0x61,4)+m.mem_read(possession+0x75,4)+m.mem_read(possession+0x65,4))
-            self.assertEqual((owner_now,invaded,saved),(player,-1,name) if not owner else (expected,0,0))
+    def test_tier2_check_for_invasion_battles_and_enemy_typo_fix(self):
+        i=self.info; t2=i["tier2"]; main,poss=0x1305000,0x1302000
+        for value,name,survives in ((40,"India",True),(25,"South Afriica",True),(60,"Egypt",True),
+                                    (200,"Germany",False),(60,"Southern France",False)):
+            # Player target check (0x7E0262 -> clears 0x4a8c only if Tier 1)
+            m=self.vm(); m.mem_write(0x301000,self.blob); prot,_=self.install_protected(m,i)
+            m.mem_write(main+0x4a8c,struct.pack("<I",poss)); m.mem_write(main+0x4a94,struct.pack("<I",poss))
+            m.mem_write(poss+0x58,struct.pack("<i",value))
+            m.mem_write(poss+0x54,struct.pack("<I",self.literal(m,0x1303000,name)))
+            m.mem_write(0x1200000,qol.battle_target_thunk(0x1200000,0x4a8c,t2["player_next"],prot))
+            m.reg_write(UC_X86_REG_EAX,poss); m.reg_write(UC_X86_REG_EBX,main); m.reg_write(UC_X86_REG_ESP,0x1508000)
+            self.execute(m,0x1200000,t2["player_next"])
+            self.assertEqual(struct.unpack("<I",m.mem_read(main+0x4a8c,4))[0], poss if survives else 0, ("player",name))
+            # Enemy target check (0x7E027A -> clears 0x4a94, NEVER clobbering player's 0x4a8c!)
+            m2=self.vm(); m2.mem_write(0x301000,self.blob); prot,_=self.install_protected(m2,i)
+            m2.mem_write(main+0x4a8c,struct.pack("<I",0xdeadbeef)); m2.mem_write(main+0x4a94,struct.pack("<I",poss))
+            m2.mem_write(poss+0x58,struct.pack("<i",value))
+            m2.mem_write(poss+0x54,struct.pack("<I",self.literal(m2,0x1303000,name)))
+            m2.mem_write(0x1200000,qol.battle_target_thunk(0x1200000,0x4a94,t2["enemy_next"],prot))
+            m2.reg_write(UC_X86_REG_EAX,poss); m2.reg_write(UC_X86_REG_EBX,main); m2.reg_write(UC_X86_REG_ESP,0x1508000)
+            self.execute(m2,0x1200000,t2["enemy_next"])
+            self.assertEqual(struct.unpack("<I",m2.mem_read(main+0x4a8c,4))[0], 0xdeadbeef)
+            self.assertEqual(struct.unpack("<I",m2.mem_read(main+0x4a94,4))[0], poss if survives else 0, ("enemy",name))
+
+    def test_tier2_surprise_invasion_and_ground_combat_scaling(self):
+        i=self.info; t2=i["tier2"]; poss=0x1302000
+        for site,ok_addr,blocked_addr in t2["surprise"]:
+            for value,name,allowed in ((40,"India",True),(15,"Western Australia",True),(200,"Germany",False),(60,"Southern France",False)):
+                m=self.vm(); m.mem_write(0x301000,self.blob); prot,_=self.install_protected(m,i)
+                m.mem_write(poss+0x58,struct.pack("<i",value))
+                m.mem_write(poss+0x54,struct.pack("<I",self.literal(m,0x1303000,name)))
+                m.mem_write(0x1200000,qol.surprise_thunk(0x1200000,ok_addr,blocked_addr,prot))
+                m.reg_write(UC_X86_REG_EBX,poss); m.reg_write(UC_X86_REG_ESP,0x1508000)
+                self.assertEqual(self.execute(m,0x1200000,ok_addr,blocked_addr), ok_addr if allowed else blocked_addr)
+        # Ground combat scaling: small colonies native; India (40) -> 13% base capture / 37% counter; Egypt (60) -> 8% / 42%
+        for val,exp_capture,exp_counter in ((5,25,25),(10,20,30),(15,19,31),(25,17,33),(40,13,37),(60,8,42),(100,8,42)):
+            m=self.vm(); m.mem_write(poss+0x58,struct.pack("<i",val))
+            m.mem_write(0x1200000,qol.combat_capture_thunk(0x1200000,t2["capture_back"]))
+            m.reg_write(UC_X86_REG_EAX,77); m.reg_write(UC_X86_REG_EDX,poss)
+            self.execute(m,0x1200000,t2["capture_back"])
+            self.assertEqual((m.reg_read(UC_X86_REG_EAX),m.reg_read(UC_X86_REG_ECX)),(77,exp_capture),val)
+            m2=self.vm(); m2.mem_write(poss+0x58,struct.pack("<i",val))
+            m2.mem_write(0x1200000,qol.combat_counter_thunk(0x1200000,t2["counter_back"]))
+            m2.reg_write(UC_X86_REG_EAX,77); m2.reg_write(UC_X86_REG_EDX,poss)
+            self.execute(m2,0x1200000,t2["counter_back"])
+            self.assertEqual((m2.reg_read(UC_X86_REG_EAX),m2.reg_read(UC_X86_REG_EDX)),(77,exp_counter),val)
+
+    def test_tier3_peacetime_neutral_expedition_resistance_cost_and_tension(self):
+        i=self.info; thunk=0x1200000
+        main,player,sens,regional,other,area,poss,slot,frame = (
+            0x1305000,0x1310000,0x1310400,0x1310800,0x1310c00,0x1311000,0x1302000,0x1311400,0x1509000)
+        nations_list,nations_items,area_poss_list,area_poss_items,other_poss = (
+            0x1312000,0x1312100,0x1312200,0x1312300,0x1302400)
+        stubs=dict(at_war=0x1210000,weather=0x1210100,strength=0x1210200,random=0x1210300,change_owner=0x1210400)
+        item=dict(i["colony"],**stubs)
+        def run_turn(at_war=0,val=8,name="The Netherlands",inv_count=0,strength=40,roll=10):
+            m=self.vm(); m.mem_write(0x301000,self.blob); prot,_=self.install_protected(m,i)
+            for k,res in (("at_war",at_war),("weather",1),("strength",strength),("random",roll)):
+                m.mem_write(stubs[k],b"\xb8"+struct.pack("<I",res)+b"\xc3")
+            # ChangePossessionOwner stub (ret 4): record call in [0x1309000..0x1309010] and set [edx+0x61]=ecx
+            m.mem_write(stubs["change_owner"],
+                        b"\x89\x4a\x61\xa3"+struct.pack("<I",0x1309000)+b"\x89\x15"+struct.pack("<I",0x1309004)+
+                        b"\x89\x0d"+struct.pack("<I",0x1309008)+b"\xc2\x04\x00")
+            m.mem_write(item["minimum"],struct.pack("<i",3))
+            m.mem_write(main+0x3204,struct.pack("<I",player)); m.mem_write(main+0x4a8c,struct.pack("<I",poss))
+            m.mem_write(main+0x4a90,struct.pack("<i",inv_count)); m.mem_write(main+0xae4,struct.pack("<I",nations_list))
+            m.mem_write(nations_list+4,struct.pack("<II",nations_items,4))
+            for idx,nat in enumerate((player,sens,regional,other)):
+                m.mem_write(nations_items+4*idx,struct.pack("<I",nat))
+            m.mem_write(player+i["funds"],struct.pack("<i",10000))
+            for nat in (sens,regional,other): m.mem_write(nat+0x256,struct.pack("<i",5))
+            m.mem_write(area+0x58,struct.pack("<I",sens)); m.mem_write(area+0x84,struct.pack("<I",area_poss_list))
+            m.mem_write(area_poss_list+4,struct.pack("<II",area_poss_items,2))
+            m.mem_write(area_poss_items,struct.pack("<II",poss,other_poss))
+            m.mem_write(other_poss+0x61,struct.pack("<I",regional))
+            m.mem_write(frame-0x14,struct.pack("<I",area)); m.mem_write(slot,struct.pack("<I",poss))
+            m.mem_write(poss+0x61,struct.pack("<I",0)); m.mem_write(poss+0x58,struct.pack("<i",val))
+            m.mem_write(poss+0x54,struct.pack("<I",self.literal(m,0x1303000,name)))
+            m.mem_write(thunk,qol.peace_neutral_thunk(thunk,item,prot,i))
+            for reg,v in ((UC_X86_REG_EBX,main),(UC_X86_REG_ESI,slot),(UC_X86_REG_EDI,0x5555),
+                          (UC_X86_REG_EBP,frame),(UC_X86_REG_ESP,0x1508000)): m.reg_write(reg,v)
+            end=self.execute(m,thunk,item["at_war_continue"],item["peace_skip"])
+            self.assertEqual((m.reg_read(UC_X86_REG_ESP),m.reg_read(UC_X86_REG_EDI)),(0x1508000,0x5555))
+            rd=lambda a: struct.unpack("<i",m.mem_read(a,4))[0]
+            return dict(end=end, owner=rd(poss+0x61), target=rd(main+0x4a8c), count=rd(main+0x4a90),
+                        funds=rd(player+i["funds"]), sens_t=rd(sens+0x256), reg_t=rd(regional+0x256),
+                        other_t=rd(other+0x256), changed_camp=rd(0x1309000))
+        # At war -> continues to normal wartime path
+        self.assertEqual(run_turn(at_war=1)["end"], item["at_war_continue"])
+        # Turn 1 in peace -> stages beachhead (count 0 -> 1), NO instant 1-turn flip!
+        r1 = run_turn(at_war=0, val=8, inv_count=0, strength=40, roll=0)
+        self.assertEqual((r1["end"],r1["owner"],r1["count"],r1["funds"]),(item["peace_skip"],0,1,10000))
+        # Insufficient fleet for Value=8 (need > 2*3+1+16 = 23) -> delayed
+        r_weak = run_turn(at_war=0, val=8, inv_count=1, strength=23, roll=0)
+        self.assertEqual((r_weak["owner"],r_weak["count"]),(0,1))
+        # Turn 2 victory on The Netherlands (Value=8): ChangePossessionOwner, -4000 funds, sens +6, regional +2, other +0
+        r_nl = run_turn(at_war=0, val=8, name="The Netherlands", inv_count=1, strength=40, roll=10)
+        self.assertEqual((r_nl["owner"],r_nl["target"],r_nl["count"],r_nl["changed_camp"]),(player,0,0,main))
+        self.assertEqual((r_nl["funds"],r_nl["sens_t"],r_nl["reg_t"],r_nl["other_t"]),(6000,11,7,5))
+        # Turn 2 victory on small neutral Chile (Value=4): -2000 funds, sens +3, regional +1, other +0
+        r_cl = run_turn(at_war=0, val=4, name="Chile", inv_count=1, strength=40, roll=10)
+        self.assertEqual((r_cl["owner"],r_cl["funds"],r_cl["sens_t"],r_cl["reg_t"],r_cl["other_t"]),(player,8000,8,6,5))
 
     def test_invasion_code_fits_its_reserved_space(self):
-        i=self.info;names=[0x1300000+k*0x40 for k in range(len(qol.HOMELANDS))];text=0x1301000
-        layout=qol.INVASION_CODE
-        sizes=dict(ui=len(qol.target_button_thunk(0x1200000,i["colony"],names,i)),
-                   turn=len(qol.turn_thunk(0x1200000,i["colony"],names,i)),
-                   success=len(qol.colony_thunk(0x1200000,i["colony"],i)),
-                   range=len(qol.range_thunk(0x1200000,i["invasion_range"],names,i)),
-                   literals=sum((12+2*len(v)+2+15)&~15 for v in qol.HOMELANDS+(qol.HOMELAND_TEXT,)))
+        i=self.info; opt=qol.discover(self.blob,0x301000,{"allow_semi_home_invasions":1})
+        names_semi=[0x1300000+k*0x40 for k in range(len(qol.SEMI_HOMES))]
+        names_home=[0x1300000+k*0x40 for k in range(len(qol.HOMELANDS))]
+        p=0x1200000; layout=qol.INVASION_CODE; t2=i["tier2"]
+        sizes=dict(
+            protected=max(len(qol.is_protected_thunk(p,names_semi,i)),len(qol.is_protected_thunk(p,names_home,opt))),
+            ui=len(qol.target_button_thunk(p,i["colony"],p,i)),
+            turn=len(qol.turn_thunk(p,i["colony"],p,i)),
+            range=len(qol.range_thunk(p,i["invasion_range"],p,i)),
+            battle_target=len(qol.battle_target_thunk(p,0x4a8c,t2["player_next"],p)),
+            enemy_target=len(qol.battle_target_thunk(p,0x4a94,t2["enemy_next"],p)),
+            combat_counter=len(qol.combat_counter_thunk(p,t2["counter_back"])),
+            combat_capture=len(qol.combat_capture_thunk(p,t2["capture_back"])),
+            peace_neutral=len(qol.peace_neutral_thunk(p,i["colony"],p,i)),
+            literals=sum((12+2*len(v)+2+15)&~15 for v in qol.HOMELANDS+(qol.HOMELAND_TEXT,)))
         for key,size in sizes.items(): self.assertLessEqual(size,layout[key][1],key)
-        for (offset,room),item in zip(layout["invasions"],i["invasions"]):
-            self.assertLessEqual(len(qol.invasion_thunk(0x1200000,item,names,text,i)),room)
-        for (offset,room),item in zip(layout["peace"],i["peace"]):
-            self.assertLessEqual(len(qol.peace_thunk(0x1200000,item,names,i)),room)
-        spans=sorted([layout[k] for k in ("ui","turn","success","range","literals")]+list(layout["invasions"])+list(layout["peace"]))
+        for (_,room),item in zip(layout["invasions"],i["invasions"]):
+            self.assertLessEqual(len(qol.invasion_thunk(p,item,p,p,i)),room)
+        for (_,room),item in zip(layout["peace"],i["peace"]):
+            self.assertLessEqual(len(qol.peace_thunk(p,item,p,i)),room)
+        for (_,room),(site,ok_a,blk_a) in zip(layout["surprise"],t2["surprise"]):
+            self.assertLessEqual(len(qol.surprise_thunk(p,ok_a,blk_a,p)),room)
+        spans=sorted([layout[k] for k in ("protected","ui","turn","range","battle_target","enemy_target",
+                                          "combat_counter","combat_capture","peace_neutral","literals")]
+                     +list(layout["invasions"])+list(layout["peace"])+list(layout["surprise"]))
         self.assertGreaterEqual(spans[0][0],0x1148)                 # after the procurement state block
         for (a,ra),(b,_) in zip(spans,spans[1:]): self.assertLessEqual(a+ra,b)
         self.assertLessEqual(spans[-1][0]+spans[-1][1],0x3000)       # inside the allocation

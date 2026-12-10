@@ -3,5 +3,6 @@ python\DLLs
 python
 .
 ..\Manager
+..\Manager\vendor
 ..\CampaignOverhaul
 import site

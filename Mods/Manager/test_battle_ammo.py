@@ -135,6 +135,15 @@ class AmmoTests(unittest.TestCase):
         self.put(self.ship+0xba3, 0xffffffff)
         with self.assertRaisesRegex(ValueError, "Invalid ship magazine"): self.plan()
 
+    def test_big_guns_main_calibres_refill_up_to_40_inches(self):
+        for cal in (21, 30, 40):
+            self.put(self.ship+0x6d, cal)
+            records, message = self.plan()
+            self.assertIn("1 player ships", message)
+            self.assertTrue(records)
+        self.put(self.ship+0x6d, 41)
+        with self.assertRaisesRegex(ValueError, "Unsupported main magazine"): self.plan()
+
     def test_noop_action_dispatch_preserves_specific_message(self):
         snapshot = dict(self.before, values={}, ships=[])
         with patch.object(live, "session", return_value=(self.saved, 1)), \

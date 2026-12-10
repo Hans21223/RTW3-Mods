@@ -34,7 +34,12 @@ aircraft with anti-radiation missiles (then HARM), any aircraft with jamming pod
 Fleet air defence fix (all eras, both sides): the game's nearest-enemy-air finder (NEAREST_AIR) tracked the closest
 formation but never returned it, so every caller saw none: CAP never vectored onto raids (CAPIntercept), never moved
 its station toward an approaching raid (AdjustCourseToTarget), carriers never scrambled CAP on enemy air nearing
-radar range (the launch process) and IsCloseEnemyAir was always false. One in-place fix returns the formation.
+radar range (the launch process) and IsCloseEnemyAir was always false. Fixing it also requires two native fixes in
+the newly reachable path: NEAREST_AIR_AIRBORNE restricts NearestEnemyAir to airborne formations (status 6-9, mode 6
+instead of mode 0xE which matched hangared squadrons on enemy carriers/airfields), and cap_scramble replaces the
+radar-scramble loop (0x9754DB) so it checks carrier launch capability, respects force CAP density (+0xA8), only splits
+from ready-pool squadrons (status 0, never hijacking escorts or already-launched flights), and launches at most one
+flight per trigger.
 Part of the modern-research adapter; imported lazily.
 """
 import hashlib
@@ -67,6 +72,7 @@ WINDOWS = (
     (0x7EB8E2, 0xEA, "4535b8263a4a6de2ecc0aa4b6bbe2c460d754d8a179c2a8e8e106046fb1d0d45"),   # request: the prototype loop
     (0x97D068, 0x20, "8b9c0bf8e427687f28a49ba514bed3d9c98b8ab21a02d8fa58e371baa27c942b"),   # SAMs against aircraft: the end
     (0x977788, 0x7F, "694d93e42719ceea820794b7531198dc6985c9ee2cd572b8b1ef060a12eae9b6"),   # nearest enemy air formation
+    (0x9754DB, 0x71, "380762d6905666a62e88fd0a2bfdc66314dd822c1cd5cad00b3ab46cf58b4675"),   # radar CAP scramble loop
 )
 # Native routines: designer (as modern_railgun), save/load helpers, research.
 NATIVE = dict(has_research=0x729FA4, nation=0x750040, message=0x4D7124, recompute=0x9395F8, update=0x5CCB88,
@@ -80,7 +86,10 @@ NATIVE = dict(has_research=0x729FA4, nation=0x750040, message=0x4D7124, recomput
               list_back=0x628D7D, can_develop=0x734BC8, role_from_name=0x9708B8, store_back=0x62891F,
               role_default=0x970388, role_jump=0x970263, complete=0x7EB810, air_units=0x9F7834, list_get=0x3B6D6C,
               special_min=0x97C9F8, has_special=0x91ABB8, battle_log=0xA80114, sam_air_back=0x97D07E,
-              prototype_skip=0x7EB9C3, name_taken=0x7EB788, prototype_back=0x7EB917)
+              prototype_skip=0x7EB9C3, name_taken=0x7EB788, prototype_back=0x7EB917,
+              air_formations=0xA80108, is_fighter=0x97C8F0, air_count=0x9666EC, cap_percent=0x975854,
+              can_launch=0x918ED4, ship_division=0x849A48, nations_table=0x9F7A0C, launch_cap=0x965B94,
+              scramble_done=0x97554C)
 UAV_ROLE, SCOUT = 16, 3            # the request byte's UAV value; the floatplane scout role
 REQUEST = 0x4AA8                   # main campaign object: the player's requested aircraft role (byte)
 AI_JETS = 0x718                     # the native research the AI designer asks before making a deck jet capable
@@ -96,7 +105,7 @@ SITES = (("space", 0x82AA75, 9), ("unit", 0x63106B, 9), ("type", 0x633F64, 9),
          ("av_rule", 0x97D4B2, 5), ("request_list", 0x628D74, 9), ("request_role", 0x6288E0, 5),
          ("request_store", 0x628919, 6), ("role_name", 0x97025A, 9), ("request_done", 0x7EBF87, 5),
          ("types_role", 0x61988C, 7), ("item_role", 0x62B92D, 7), ("ready_role", 0x7EB9F5, 7), ("none_role", 0x7EBBE4, 7),
-         ("sam_air", 0x97D077, 7), ("prototype_nil", 0x7EB90E, 9))
+         ("sam_air", 0x97D077, 7), ("prototype_nil", 0x7EB90E, 9), ("cap_scramble", 0x9754DB, 5))
 CALLS = ("request_role", "request_done", "types_role", "item_role", "ready_role", "none_role")   # call sites
 # The battle's HasSpecialSquadron(EAX carrier) calls, by the squadron they need (the rescue call stays native).
 AEW, EW = 1, 2
@@ -112,6 +121,9 @@ SPECIAL_ROLE = 7   # a battle air unit's mission (+40h) when it is the carrier's
 # NearestEnemyAir(EAX side, EDX fewest aircraft, ECX point): after "cmp edi,eax / jle" a closer formation (EBX) only
 # recomputed the distance; it now keeps it (mov edi,eax) and becomes the result (mov [esp+4],ebx).
 NEAREST_AIR = (0x9777E7, "8d532c8d442408e801bcbfff8bf8", "8bf8895c2404"+"90"*8)
+# NearestEnemyAir also passed mode 0x0E (all non-destroyed aircraft, including hangared squadrons at status 0) to
+# 0x9666EC; mode 0x06 restricts it to airborne formations (status 6-9: Flying, Attacking, Returning, Landing).
+NEAREST_AIR_AIRBORNE = (0x9777C9, "b20e", "b206")
 FORM = dict(group=0x94C, nation=0xC63, ship2=0xC6B, editable=0xE67, design=0xE6C)   # TfrmDesignMain2 (RTTI)
 VCL = dict(components=0x10, tag=0xC, hint=0x90, on_click=0x120, create=0x3C, set_parent=0xA0, set_enabled=0x9C,
            get_checked=0x16C, set_checked=0x170)
@@ -147,7 +159,10 @@ def discover(blob, base, normalized):
                      for name, address, size in SITES]
     if blob[NEAREST_AIR[0]-BASE:NEAREST_AIR[0]-BASE+14].hex() != NEAREST_AIR[1]:
         raise ValueError("Ski jump refuses changed native code: the nearest enemy air formation.")
+    if blob[NEAREST_AIR_AIRBORNE[0]-BASE:NEAREST_AIR_AIRBORNE[0]-BASE+2].hex() != NEAREST_AIR_AIRBORNE[1]:
+        raise ValueError("Ski jump refuses changed native code: the nearest enemy air airborne filter.")
     info["nearest_air"] = NEAREST_AIR[0]+delta
+    info["nearest_air_airborne"] = NEAREST_AIR_AIRBORNE[0]+delta
     info["special"] = []
     for site, kind in SPECIAL+((AEW_LOG, None),):
         code = blob[site-BASE:site-BASE+5]
@@ -170,13 +185,14 @@ def build(page, info, uav_request=None, aew=None):
               request_list=page+0x580, request_role=page+0x600, request_store=page+0x640, role_name=page+0x6A0,
               request_done=page+0x6E0, types_role=page+0x720, item_role=page+0x728, role_of=page+0x730,
               ready_role=page+0x760, none_role=page+0x760, prototype_nil=page+0x780, texts=page+0x800, has_special=page+HAS_SPECIAL,
-              has_aew=page+0xCE0, has_ew=page+0xCF0, sam_air=page+0xD00, ski_weight=page+SKI_WEIGHT, sead_last=page+0xFF8)
+              has_aew=page+0xCE0, has_ew=page+0xCF0, sam_air=page+0xD00, cap_scramble=page+0xAE0,
+              ski_weight=page+SKI_WEIGHT, sead_last=page+0xFF8)
     texts, blocks, offset = {}, [], at["texts"]
     for key, text in TEXT.items():
         body = literal(text); texts[key] = offset+12
         blocks.append(dict(name="Ski jump text: "+key, address=offset, bytes=body.hex()))
         offset += (len(body)+15) & ~15
-    if offset > at["has_special"]: raise ValueError("Ski jump texts exceed their room.")
+    if offset > at["cap_scramble"]: raise ValueError("Ski jump texts exceed their room.")
     code = {}
 
     def call_slot(c, slot): c.emit(b"\x8b\x08\xff\x91"); c.u32(slot)   # mov ecx,[eax]; call [ecx+slot]
@@ -433,6 +449,44 @@ def build(page, info, uav_request=None, aew=None):
     c = Code(at["prototype_nil"]); c.emit(b"\x85\xdb"); c.branch(b"\x0f\x84", n["prototype_skip"])
     c.emit(b"\x55\x8b\x43\x04"); c.branch(b"\xe8", n["name_taken"]); c.branch(b"\xe9", n["prototype_back"])
     code["prototype_nil"] = c.finish()
+    # Radar CAP scramble loop (0x9754DB, EBX carrier, [EBP-4] force, ESI ship loop counter):
+    # Check carrier can launch and force CAP density percent > 0 up front, then sum this carrier's total fighters
+    # ([esp+0]) and active CAP ([esp+4]) reusing the single GetAircraftCount(0x0E) call, find one ready fighter
+    # squadron (status 0, [esp+8]), and scramble at most min(4, quota - active_cap) aircraft from it.
+    c = Code(at["cap_scramble"])
+    c.emit(b"\x56\x33\xc0\x50\x50\x50\x50")                               # push esi; total, active, candidate, pct = 0
+    c.emit(b"\x83\xbb"); c.u32(0xA72); c.emit(b"\x00"); c.branch(b"\x0f\x8f", "done")
+    c.emit(b"\x8b\xc3"); c.branch(b"\xe8", n["can_launch"]); c.emit(b"\x84\xc0"); c.branch(b"\x0f\x84", "done")
+    c.emit(b"\x8b\x45\xfc\x8b\x80"); c.u32(0xA8); c.branch(b"\xe8", n["cap_percent"])
+    c.emit(b"\x85\xc0"); c.branch(b"\x0f\x8e", "done"); c.emit(b"\x89\x44\x24\x0c")
+    c.emit(b"\xa1"); c.u32(n["air_formations"]); c.emit(b"\x8b\x70\x08\x4e"); c.branch(b"\x0f\x88", "quota")
+    c.mark("loop")
+    c.emit(b"\xa1"); c.u32(n["air_formations"]); c.emit(b"\x8b\xd6"); c.branch(b"\xe8", n["list_get"]); c.emit(b"\x8b\xf8")
+    c.emit(b"\x3b\x5f\x4d"); c.branch(b"\x0f\x85", "next")
+    c.emit(b"\x8b\x47\x10\x85\xc0"); c.branch(b"\x0f\x84", "next")
+    c.emit(b"\x0f\xb6\x80"); c.u32(0x81); c.branch(b"\xe8", n["is_fighter"]); c.emit(b"\x84\xc0"); c.branch(b"\x0f\x84", "next")
+    c.emit(b"\xb2\x0e\x8b\xc7"); c.branch(b"\xe8", n["air_count"]); c.emit(b"\x8b\xc8\x01\x0c\x24")
+    c.emit(b"\x0f\xb6\x47\x5d\x48\x83\xf8\x06"); c.branch(b"\x0f\x83", "ready")
+    c.emit(b"\x80\x7f\x40\x02"); c.branch(b"\x0f\x85", "next")
+    c.emit(b"\x83\x7f\x28\x23"); c.branch(b"\x0f\x8e", "next")
+    c.emit(b"\x01\x4c\x24\x04"); c.branch(b"\xe9", "next")
+    c.mark("ready")
+    c.emit(b"\x80\x7f\x5d\x00"); c.branch(b"\x0f\x85", "next")
+    c.emit(b"\x83\x7c\x24\x08\x00"); c.branch(b"\x0f\x85", "next")
+    c.emit(b"\xb2\x0d\x8b\xc7"); c.branch(b"\xe8", n["air_count"]); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x8e", "next")
+    c.emit(b"\x89\x7c\x24\x08")
+    c.mark("next"); c.emit(b"\x4e"); c.branch(b"\x0f\x89", "loop")
+    c.mark("quota")
+    c.emit(b"\x8b\x7c\x24\x08\x85\xff"); c.branch(b"\x0f\x84", "done")
+    c.emit(b"\x8b\x44\x24\x0c\x0f\xaf\x04\x24\x83\xc0\x32\x99\xb9\x64\x00\x00\x00\xf7\xf9\x2b\x44\x24\x04")
+    c.emit(b"\x85\xc0"); c.branch(b"\x0f\x8e", "done")
+    c.emit(b"\x83\xf8\x04"); c.branch(b"\x0f\x8e", "launch"); c.emit(b"\xb8\x04\x00\x00\x00")
+    c.mark("launch")
+    c.emit(b"\x50\x8b\xc3"); c.branch(b"\xe8", n["ship_division"]); c.emit(b"\x5a\x50")
+    c.emit(b"\x69\x43\x14\xa7\x00\x00\x00\x8b\x0d"); c.u32(n["nations_table"])
+    c.emit(b"\x0f\xb6\x8c\x41\x14\x01\x00\x00\x8b\xc7"); c.branch(b"\xe8", n["launch_cap"])
+    c.mark("done"); c.emit(b"\x83\xc4\x10\x5e"); c.branch(b"\xe9", n["scramble_done"])
+    code["cap_scramble"] = c.finish()
     for name, body in code.items():
         end = min([a for a in at.values() if a > at[name]], default=page+0x1000)
         if at[name]+len(body) > end: raise ValueError("Ski jump code overlaps: "+name)
@@ -444,6 +498,8 @@ def build(page, info, uav_request=None, aew=None):
                    b"\xe8"+struct.pack("<i", key["target"]-key["address"]-5)) for key in n["keys"]]
     plans.append(patch("Ski jump: nearest enemy air formation returned", n["nearest_air"], bytes.fromhex(NEAREST_AIR[1]),
                        bytes.fromhex(NEAREST_AIR[2])))
+    plans.append(patch("Ski jump: nearest enemy air airborne only", n["nearest_air_airborne"],
+                       bytes.fromhex(NEAREST_AIR_AIRBORNE[1]), bytes.fromhex(NEAREST_AIR_AIRBORNE[2])))
     for site in n["special"]:
         if site["kind"] is None:   # AEW_LOG: XOR EAX,EAX in place of the call, so the log is skipped
             plans.append(patch("Ski jump: no AEW vectoring log", site["address"], bytes.fromhex(site["original"]),

@@ -22,6 +22,23 @@ HERE = Path(__file__).resolve().parent
 GAME = HERE.parent.parent
 REPORT = HERE / "weekly_runtime_report.json"
 K = c.WinDLL("kernel32", use_last_error=True) if sys.platform == "win32" else None
+_TEXT_CACHE = None
+
+
+def set_text_cache(enabled):
+    """Enable/clear the session-scoped .text snapshot cache during runtime_host.run()."""
+    global _TEXT_CACHE
+    _TEXT_CACHE = {} if enabled else None
+
+
+def _sync_text_cache(address, replacement):
+    if not _TEXT_CACHE:
+        return
+    size = len(replacement)
+    for text_base, buf in _TEXT_CACHE.values():
+        if text_base <= address and address + size <= text_base + len(buf):
+            off = address - text_base
+            buf[off:off + size] = replacement
 
 
 class PROCESSENTRY32(c.Structure):
@@ -161,12 +178,69 @@ def write_code(handle, address, original, replacement):
         if not K.WriteProcessMemory(handle, address, data, len(replacement), c.byref(size)) or size.value != len(replacement):
             raise win_error("Could not write the entire turn block")
         K.FlushInstructionCache(handle, address, len(replacement))
+        _sync_text_cache(address, replacement)
     finally:
         ignored = w.DWORD()
         K.VirtualProtectEx(handle, address, len(original), previous.value, c.byref(ignored))
 
 
+def write_code_batch(handle, patches):
+    """Write multiple (address, original, replacement) code patches with one VirtualProtectEx/FlushInstructionCache."""
+    items = list(patches)
+    if not items:
+        return
+    if len(items) == 1:
+        write_code(handle, *items[0])
+        return
+    for address, original, replacement in items:
+        if not original or len(original) != len(replacement):
+            raise ValueError("The game changed while preparing the patch. No write performed.")
+    min_addr = min(address for address, _, _ in items)
+    max_end = max(address + len(original) for address, original, _ in items)
+    span_size = max_end - min_addr
+    if span_size > 16 * 1024 * 1024:
+        for address, original, replacement in items:
+            write_code(handle, address, original, replacement)
+        return
+    # Verify all original bytes with one ReadProcessMemory before making memory writable.
+    span = read(handle, min_addr, span_size)
+    for address, original, _ in items:
+        off = address - min_addr
+        if span[off:off + len(original)] != original:
+            raise ValueError("The game changed while preparing the patch. No write performed.")
+    previous = w.DWORD()
+    if not K.VirtualProtectEx(handle, min_addr, span_size, 0x40, c.byref(previous)):
+        # Fall back to per-patch writes if the span crosses incompatible memory regions.
+        for address, original, replacement in items:
+            write_code(handle, address, original, replacement)
+        return
+    written = []
+    try:
+        size = c.c_size_t()
+        for address, original, replacement in items:
+            data = c.create_string_buffer(replacement)
+            if not K.WriteProcessMemory(handle, address, data, len(replacement), c.byref(size)) or size.value != len(replacement):
+                raise win_error("Could not write the entire patch batch")
+            written.append((address, original, replacement))
+        K.FlushInstructionCache(handle, min_addr, span_size)
+        for address, _, replacement in written:
+            _sync_text_cache(address, replacement)
+    except Exception:
+        size = c.c_size_t()
+        for address, original, _ in reversed(written):
+            data = c.create_string_buffer(original)
+            K.WriteProcessMemory(handle, address, data, len(original), c.byref(size))
+        K.FlushInstructionCache(handle, min_addr, span_size)
+        raise
+    finally:
+        ignored = w.DWORD()
+        K.VirtualProtectEx(handle, min_addr, span_size, previous.value, c.byref(ignored))
+
+
 def text_section(handle, base):
+    if _TEXT_CACHE is not None and base in _TEXT_CACHE:
+        text_base, buf = _TEXT_CACHE[base]
+        return text_base, bytes(buf)
     header = read(handle, base, 0x1000)
     pe = struct.unpack_from("<I", header, 0x3C)[0]
     if header[:2] != b"MZ" or header[pe:pe + 4] != b"PE\0\0":
@@ -178,7 +252,11 @@ def text_section(handle, base):
         name = header[off:off + 8].rstrip(b"\0")
         size, rva = struct.unpack_from("<II", header, off + 8)
         if name == b".text":
-            return base + rva, read(handle, base + rva, size)
+            text_base = base + rva
+            raw = read(handle, text_base, size)
+            if _TEXT_CACHE is not None:
+                _TEXT_CACHE[base] = (text_base, bytearray(raw))
+            return text_base, raw
     raise ValueError("No game code section.")
 
 

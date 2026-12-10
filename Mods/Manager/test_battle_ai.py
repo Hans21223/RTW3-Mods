@@ -160,6 +160,9 @@ class BattleAITests(unittest.TestCase):
         records=[dict(age=19,course=30),dict(age=3,distance=20000,course=80),dict(age=3,distance=12000,course=90),
                  dict(age=1,recipient=1,course=10),dict(age=21,course=20)]
         self.assertEqual(self.memory(records),(STOP,[90]))
+        # Newest-first early exit: once an expired report is seen, older tail entries are never dereferenced.
+        self.assertEqual(self.memory([dict(age=2,course=77),dict(age=21,course=20),dict(age=25,course=10)],
+            change=lambda m:self.put(m,DATA+0xa000+8,0xdeadc000)),(STOP,[77]))
 
     def test_memory_rejects_expired_future_foreign_air_only_and_far_reports(self):
         for records in ([],[dict(age=21)],[dict(age=-1)],[dict(recipient=1)],[dict(ships=0)],

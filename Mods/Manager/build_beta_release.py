@@ -37,9 +37,10 @@ def code_files():
     entries = [m.get("runtime") or [] for m in map(manifest, SHIPPED)]
     modules = {runtime_registry.REGISTRY[e["adapter"]].module for runtime in entries
                for e in (runtime if isinstance(runtime, list) else [runtime])}
-    finder = modulefinder.ModuleFinder(path=[str(MANAGER), str(OVERHAUL), str(MANAGER/"vendor")] + sys.path[1:],
+    finder = modulefinder.ModuleFinder(path=[str(MANAGER), str(OVERHAUL), str(WINDOW), str(MANAGER/"vendor")] + sys.path[1:],
                                        excludes=[*CLI_ONLY, "unicorn"])
-    roots = [MANAGER/"mod_loader.py", OVERHAUL/"launch.py", *(OVERHAUL/f"{name}.py" for name in sorted(modules))]
+    roots = [MANAGER/"mod_loader.py", OVERHAUL/"launch.py", WINDOW/"hang_report.py",
+             *(OVERHAUL/f"{name}.py" for name in sorted(modules))]
     for script in roots:
         finder.run_script(str(script))   # recorded as __main__, so the roots are added below
     found = {Path(m.__file__).resolve() for m in finder.modules.values() if getattr(m, "__file__", None)}

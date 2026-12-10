@@ -81,8 +81,39 @@ def inside(root, rel):
     return candidate
 
 
-def target_path(value):
+class DllConfirmationRequired(ValueError):
+    def __init__(self, mods, dll_files):
+        self.mods = list(mods)
+        self.dll_files = list(dll_files)
+        super().__init__(
+            "This package includes external RTW3Loader DLL file(s) that execute native code in RTW3: "
+            + ", ".join(self.dll_files)
+            + ". Confirm to allow DLL loader mods."
+        )
+
+
+def is_dll_loader_target(value):
+    try:
+        rel = safe_relative(value)
+    except ValueError:
+        return False
+    parts = [part.lower() for part in rel.parts]
+    return parts == ["version.dll"] or (len(parts) == 3 and parts[:2] == ["rtw3loader", "mods"] and rel.suffix.lower() == ".dll")
+
+
+def is_loader_config_target(value):
+    try:
+        rel = safe_relative(value)
+    except ValueError:
+        return False
+    parts = [part.lower() for part in rel.parts]
+    return len(parts) == 2 and parts[0] == "rtw3loader" and rel.suffix.lower() == ".ini"
+
+
+def target_path(value, *, allow_dll_loader=False):
     rel = safe_relative(value)
+    if allow_dll_loader and (is_dll_loader_target(value) or is_loader_config_target(value)):
+        return inside(GAME, value)
     if len(rel.parts) < 2 or rel.parts[0].lower() not in ALLOWED_ROOTS:
         raise ValueError(f"Mods can replace game content folders only: {value}")
     if rel.suffix.lower() not in CONTENT_EXTENSIONS:
@@ -101,7 +132,7 @@ def runtime_settings(runtime_mods):
             for mod in runtime_mods for entry in runtime_entries(mod)}
 
 
-def read_manifest(folder):
+def read_manifest(folder, *, allow_dll_loader=False):
     manifest = json.loads((folder / "mod.json").read_text(encoding="utf-8-sig"))
     if manifest.get("schema") != 1:
         raise ValueError("Unsupported mod manifest schema.")
@@ -124,7 +155,7 @@ def read_manifest(folder):
         source, target = item["source"], item["target"]
         if not inside(folder, source).is_file():
             raise ValueError(f"Missing packaged file: {source}")
-        target_path(target)
+        target_path(target, allow_dll_loader=bool(allow_dll_loader and manifest.get("dll_loader") is True))
         key = target.casefold()
         if key in seen:
             raise ValueError(f"Duplicate target in {ident}: {target}")
@@ -157,7 +188,7 @@ def catalog():
         if not folder.is_dir() or folder.name.startswith("."):
             continue
         try:
-            mod = read_manifest(folder)
+            mod = read_manifest(folder, allow_dll_loader=True)
             if mod["id"] in valid:
                 raise ValueError("Duplicate mod ID.")
             valid[mod["id"]] = mod
@@ -264,7 +295,7 @@ def resolve_plan(enabled):
 
 
 def original_record(rel):
-    dest = target_path(rel)
+    dest = target_path(rel, allow_dll_loader=True)
     record = {"target": rel, "exists": dest.exists()}
     if dest.exists():
         record["sha256"] = sha(dest)
@@ -278,7 +309,7 @@ def original_record(rel):
 
 def check_managed_files(current):
     for key, record in current["originals"].items():
-        dest = target_path(record["target"])
+        dest = target_path(record["target"], allow_dll_loader=True)
         expected = current["applied"].get(key, record)
         if expected.get("exists", True):
             if not dest.is_file() or sha(dest) != expected["sha256"]:
@@ -317,7 +348,7 @@ def apply(enabled):
         before = {}
         for key, original in current["originals"].items():
             rel = original["target"]
-            dest = target_path(rel)
+            dest = target_path(rel, allow_dll_loader=True)
             before[key] = {"target": rel, "exists": dest.exists()}
             if dest.exists():
                 saved = inside(transaction / "before", rel)
@@ -329,7 +360,7 @@ def apply(enabled):
         try:
             for key, original in current["originals"].items():
                 rel = original["target"]
-                dest = target_path(rel)
+                dest = target_path(rel, allow_dll_loader=True)
                 if key in plan:
                     item = plan[key]
                     atomic_copy(Path(item["source"]), dest)
@@ -347,7 +378,7 @@ def apply(enabled):
                     shutil.move(str(dest), str(displaced))
         except Exception:
             for key, record in before.items():
-                dest = target_path(record["target"])
+                dest = target_path(record["target"], allow_dll_loader=True)
                 if record["exists"]:
                     atomic_copy(inside(transaction / "before", record["target"]), dest)
                 elif dest.exists():
@@ -386,7 +417,7 @@ def verify():
     check_managed_files(current)
     mods, plan, runtime = resolve_plan(current["enabled"])
     for key, item in plan.items():
-        if sha(item["source"]) != sha(target_path(item["target"])):
+        if sha(item["source"]) != sha(target_path(item["target"], allow_dll_loader=True)):
             raise ValueError(f"Mod source changed since apply: {item['target']}. Reapply after reviewing.")
     if campaign_mod.state().get("upgrade"):   # the local Steam copy also checks every file its update installed
         with contextlib.redirect_stdout(io.StringIO()):
@@ -503,9 +534,26 @@ def wrap(root, name, package):
     return skipped
 
 
-def add_package(source):
-    """Add mod, as in the original Mod Manager: a ZIP, a folder or one game file. A package with its own mod.json is
-    imported as it is; anything else becomes a data mod named after it (see wrap). Remove mod takes it out again."""
+def normalize_external_manifest(manifest, folder, *, allow_dll_loader=False):
+    """Fill optional fields omitted by external RTW3Loader Library manifests and detect DLL loader targets."""
+    if not manifest.get("kind"):
+        manifest["kind"] = "data"
+    files = manifest.get("files", [])
+    targets = [item.get("target", "") for item in files if isinstance(item, dict) and isinstance(item.get("target"), str)]
+    if not isinstance(manifest.get("description"), str) or not manifest["description"].strip():
+        listed = ", ".join(targets[:4]) + (", ..." if len(targets) > 4 else "")
+        manifest["description"] = f"External mod imported from {folder.name}" + (f": {listed}." if listed else ".")
+    manifest["added"] = True
+    dll_files = [target for target in targets if is_dll_loader_target(target)]
+    if dll_files and allow_dll_loader:
+        manifest["dll_loader"] = True
+    return dll_files
+
+
+def add_package(source, *, allow_dll_loader=False):
+    """Add mod, as in the original Mod Manager: a ZIP, a folder, a multi-mod Library folder, or one game file.
+    Packages with mod.json are imported directly (with explicit opt-in required for RTW3Loader DLL files);
+    anything else becomes a data mod named after it (see wrap). Remove mod takes it out again."""
     if not source.exists():
         raise ValueError("Choose a mod ZIP, folder or file.")
     with operation_lock(), tempfile.TemporaryDirectory(prefix="rtw-add-", dir=HERE) as temp:
@@ -523,27 +571,60 @@ def add_package(source):
             if source.stat().st_size > MAX_PACKAGE_BYTES:
                 raise ValueError("The file exceeds 256 MB.")
             root.mkdir(); shutil.copy2(source, root/source.name)
-        manifests = list(root.rglob("mod.json"))
-        if len(manifests) > 1:
-            raise ValueError("A package must contain exactly one mod.json.")
+        manifests = sorted(root.rglob("mod.json"))
+        multi = len(manifests) > 1
         if manifests:
-            package = manifests[0].parent
+            package_dirs = [path.parent for path in manifests]
+            package_set = set(package_dirs)
+            for pkg_dir in package_dirs:
+                if any(parent in package_set for parent in pkg_dir.parents):
+                    raise ValueError("Nested mod.json packages are not supported.")
         else:
-            package.mkdir(); skipped = wrap(root, source.stem if source.is_file() else source.name, package)
-        manifest = json.loads((package/"mod.json").read_text(encoding="utf-8-sig"))
-        manifest["added"] = True
-        write_json(package/"mod.json", manifest)
-        mod = read_manifest(package)
-        destination = LIBRARY / mod["id"]
-        if destination.exists():
-            raise ValueError(f"A mod with the ID {mod['id']} already exists. Remove it first to add another version.")
-        shutil.copytree(package, destination)
-    message = f"Added {mod['name']}. Double-click it to turn it on."
-    if mod.get("overrides"):
-        message += f" It replaces the same files of {', '.join(mod['overrides'])} while both are on."
-    if skipped:
-        message += f" Left out (not game files): {', '.join(skipped[:5])}" + (", ..." if len(skipped) > 5 else "")
-    return {"ok": True, "message": message, "status": status()}
+            package.mkdir()
+            skipped = wrap(root, source.stem if source.is_file() else source.name, package)
+            package_dirs = [package]
+        pending_dll_mods, pending_dll_files = [], []
+        for pkg_dir in package_dirs:
+            manifest = json.loads((pkg_dir/"mod.json").read_text(encoding="utf-8-sig"))
+            dll_files = normalize_external_manifest(manifest, pkg_dir, allow_dll_loader=allow_dll_loader)
+            if dll_files and not allow_dll_loader:
+                pending_dll_mods.append(str(manifest.get("name") or manifest.get("id") or pkg_dir.name))
+                pending_dll_files.extend(dll_files)
+            write_json(pkg_dir/"mod.json", manifest)
+        if pending_dll_files:
+            raise DllConfirmationRequired(pending_dll_mods, pending_dll_files)
+        validated, seen_ids = [], set()
+        for pkg_dir in package_dirs:
+            mod = read_manifest(pkg_dir, allow_dll_loader=allow_dll_loader)
+            if mod["id"] in seen_ids:
+                raise ValueError(f"Duplicate mod ID in source: {mod['id']}.")
+            seen_ids.add(mod["id"])
+            validated.append((pkg_dir, mod))
+        to_install, skipped_existing = [], []
+        for pkg_dir, mod in validated:
+            if (LIBRARY / mod["id"]).exists():
+                if not multi:
+                    raise ValueError(f"A mod with the ID {mod['id']} already exists. Remove it first to add another version.")
+                skipped_existing.append(mod["id"])
+            else:
+                to_install.append((pkg_dir, mod))
+        for pkg_dir, mod in to_install:
+            shutil.copytree(pkg_dir, LIBRARY / mod["id"])
+    if not multi:
+        mod = to_install[0][1]
+        message = f"Added {mod['name']}. Double-click it to turn it on."
+        if mod.get("overrides"):
+            message += f" It replaces the same files of {', '.join(mod['overrides'])} while both are on."
+        if skipped:
+            message += f" Left out (not game files): {', '.join(skipped[:5])}" + (", ..." if len(skipped) > 5 else "")
+    elif to_install:
+        message = f"Added {len(to_install)} mod(s): {', '.join(m['name'] for _, m in to_install)}."
+        if skipped_existing:
+            message += f" Already installed (skipped): {', '.join(skipped_existing)}."
+    else:
+        message = f"All {len(skipped_existing)} mod(s) are already in the library: {', '.join(skipped_existing)}."
+    return {"ok": True, "message": message, "added": [m["id"] for _, m in to_install],
+            "skipped_existing": skipped_existing, "status": status()}
 
 
 def remove_package(ident):
@@ -623,6 +704,7 @@ def main():
     parser.add_argument("--path", type=Path)
     parser.add_argument("--mod")
     parser.add_argument("--accept-experimental", action="store_true")
+    parser.add_argument("--allow-dll-loader", action="store_true")
     parser.add_argument("--save", type=Path)
     parser.add_argument("--nation", default="Nation0")
     parser.add_argument("--values", default="{}")
@@ -704,7 +786,7 @@ def main():
         elif args.command == "add":
             if not args.path:
                 raise ValueError("Choose a mod ZIP, folder or file.")
-            result = add_package(args.path.resolve())
+            result = add_package(args.path.resolve(), allow_dll_loader=args.allow_dll_loader)
         elif args.command == "remove":
             if not args.mod:
                 raise ValueError("Select a mod to remove.")
@@ -721,6 +803,10 @@ def main():
             result = launch(args.accept_experimental)
         print(json.dumps(result))
         return 0
+    except DllConfirmationRequired as error:
+        print(json.dumps({"ok": False, "code": "dll_confirmation_required", "mods": error.mods,
+                          "dll_files": error.dll_files, "message": str(error)}))
+        return 1
     except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile, subprocess.TimeoutExpired) as error:
         print(json.dumps({"ok": False, "message": str(error)}))
         return 1

@@ -17,6 +17,12 @@ GAME = HOME.parent.parent           # this folder is <game>/Mods/ModManager
 LOADER = GAME / "Mods" / "Manager" / "mod_loader.py"
 
 
+class LoaderError(RuntimeError):
+    def __init__(self, message, answer=None):
+        super().__init__(message)
+        self.answer = answer or {}
+
+
 def loader(*args):
     """mod_loader.py's JSON answer to one command; what it refuses comes back as the error."""
     run = subprocess.run([sys.executable, str(LOADER), *args], cwd=GAME, capture_output=True, text=True,
@@ -26,7 +32,7 @@ def loader(*args):
     except (IndexError, ValueError):
         raise RuntimeError((run.stderr or run.stdout).strip() or "The mod loader stopped without an answer.")
     if not answer.get("ok"):
-        raise RuntimeError(answer.get("message") or "The mod loader refused.")
+        raise LoaderError(answer.get("message") or "The mod loader refused.", answer)
     return answer
 
 
@@ -167,25 +173,55 @@ def gui(hidden=False):
             apply([], "Turning every mod off...")
 
     def add_mod():
-        """As in the original Mod Manager: ZIPs or files (cancel to pick a folder); each pick becomes one mod."""
+        """As in the original Mod Manager: ZIPs or files (cancel to pick a mod or external Library folder)."""
         if working:
             return
-        picked = filedialog.askopenfilenames(title="Mod files: .zip, or game files such as .dat (cancel to pick a folder)")
-        picked = [p for p in (list(picked) or [filedialog.askdirectory(title="Mod folder")]) if p]
+        picked = filedialog.askopenfilenames(
+            title="Mod files: .zip, or game files such as .dat (cancel to pick a mod or Library folder)")
+        picked = [p for p in (list(picked) or [filedialog.askdirectory(title="Mod folder or external Library folder")]) if p]
         if not picked:
             return
 
-        def work():
-            answers = [loader("add", "--path", p) for p in picked]
-            return dict(answers[-1], message=" ".join(a["message"] for a in answers))
+        def run_batch(paths, allow_dll=False, prior=()):
+            def work():
+                answers = list(prior)
+                for index, path in enumerate(paths):
+                    extra = ("--allow-dll-loader",) if allow_dll else ()
+                    try:
+                        answers.append(loader("add", "--path", path, *extra))
+                    except LoaderError as error:
+                        if error.answer.get("code") == "dll_confirmation_required" and not allow_dll:
+                            return {"dll_confirm": error.answer, "path": path, "rest": paths[index + 1:], "prior": answers}
+                        raise
+                return dict(answers[-1], message=" ".join(a["message"] for a in answers))
 
-        def done(answer):
-            show(answer)
-            status["text"] = answer["message"]
-            if "Left out" in answer["message"]:
-                messagebox.showinfo("Add mod", answer["message"])
+            def done(answer):
+                if "dll_confirm" in answer:
+                    info = answer["dll_confirm"]
+                    dlls = "\n  - ".join(info.get("dll_files") or ["external DLL file(s)"])
+                    names = ", ".join(info.get("mods") or ["External mod"])
+                    prompt = (f"External DLL mod(s): {names}\n\nThis selection includes RTW3Loader DLL file(s) that "
+                              f"execute native code in Rule the Waves 3:\n  - {dlls}\n\n"
+                              "Only allow DLL mods from sources you trust. Add them to your Mod Manager library?")
+                    if messagebox.askyesno("External DLL mod", prompt, icon="warning", default="no"):
+                        return run_batch([answer["path"], *answer["rest"]], allow_dll=True, prior=answer["prior"])
+                    if answer["rest"]:
+                        return run_batch(answer["rest"], allow_dll=False, prior=answer["prior"])
+                    if answer["prior"]:
+                        final = dict(answer["prior"][-1], message=" ".join(a["message"] for a in answer["prior"]))
+                        show(final)
+                        status["text"] = final["message"]
+                    else:
+                        status["text"] = "Cancelled adding external DLL mod."
+                    return
+                show(answer)
+                status["text"] = answer["message"]
+                if "Left out" in answer["message"]:
+                    messagebox.showinfo("Add mod", answer["message"])
 
-        busy("Adding mods...", work, done)
+            busy("Adding mods...", work, done)
+
+        run_batch(picked)
 
     def remove_mod():
         if working:
@@ -222,7 +258,10 @@ def gui(hidden=False):
     def watch_game():
         """A game window that answers nothing for a minute: where it is stuck goes to hang-report.txt."""
         import queue, threading
-        import hang_report
+        try:
+            import hang_report
+        except ImportError:
+            return
         reports = queue.Queue()
         threading.Thread(target=hang_report.watch, args=(reports.put,), daemon=True).start()
 

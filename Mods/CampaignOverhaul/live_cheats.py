@@ -14,6 +14,13 @@ from hull_rules import patch, unique
 REPORT = Path(__file__).with_name("live_cheats_report.json")
 MAX_EDITS = 24
 BULK_MAX_EDITS = 120024  # 10,000 ships, all captured guards, plus scalar settings.
+_SESSION_DISCOVER_CACHE = None
+
+
+def set_session_cache(enabled):
+    """Enable/clear the session-scoped discover() cache during runtime_host.run()."""
+    global _SESSION_DISCOVER_CACHE
+    _SESSION_DISCOVER_CACHE = {} if enabled else None
 
 
 def literal_refs(blob, base, key):
@@ -98,6 +105,13 @@ def discover_ship_name(blob, base):
 
 
 def discover(blob, base):
+    cache_key = (base, len(blob))
+    if _SESSION_DISCOVER_CACHE is not None and cache_key in _SESSION_DISCOVER_CACHE:
+        cached = _SESSION_DISCOVER_CACHE[cache_key]
+        idle_off = cached["idle"] - base
+        if blob[idle_off:idle_off+6] != bytes.fromhex(cached["original"]):
+            raise ValueError("Unsupported main-thread idle handler.")
+        return {**cached, "nation": dict(cached["nation"]), "ship": dict(cached["ship"])}
     update = rt.method_address(blob, base, "UpdateBudgetNumbers")
     off = update-base
     pattern = rb"\x8b\x83(.{4})\xff\x70\x04"
@@ -158,10 +172,13 @@ def discover(blob, base):
     original = blob[idle-base:idle-base+6]
     if original != b"\x55\x8b\xec\x83\xc4\xf0":
         raise ValueError("Unsupported main-thread idle handler.")
-    return {"main_slot": roots[0], "player_field": player_field, "nation": nation,
-            "research": research, "ship": ship, "ship_list": valid[0], "year_slot": year_slot,
-            "update": update, "idle": idle, "original": original.hex(),
-            "ship_name": discover_ship_name(blob, base)}
+    result = {"main_slot": roots[0], "player_field": player_field, "nation": nation,
+              "research": research, "ship": ship, "ship_list": valid[0], "year_slot": year_slot,
+              "update": update, "idle": idle, "original": original.hex(),
+              "ship_name": discover_ship_name(blob, base)}
+    if _SESSION_DISCOVER_CACHE is not None:
+        _SESSION_DISCOVER_CACHE[cache_key] = {**result, "nation": dict(nation), "ship": dict(ship)}
+    return result
 
 
 def unhooked_text(pid, handle):

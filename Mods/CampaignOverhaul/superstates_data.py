@@ -365,13 +365,15 @@ def write(game, files, pictures=None, world=MODERN, when=(YEAR,)):
     game, files = Path(game), Path(files)
     data, out = game/"Data", files/"Data"
     made = {}
-    base = (files.parents[1]/"campaign-qol/Files/Data/MapData.dat").read_text(encoding="utf-8-sig", errors="replace")
+    qol_data = files.parents[1]/"campaign-qol/Files/Data"
+    base = (qol_data/"MapData.dat").read_text(encoding="utf-8-sig", errors="replace")
+    map1920_path = qol_data/"MapData1920.dat" if (qol_data/"MapData1920.dat").exists() else data/"MapData1920.dat"
     for year in when:
         w = at(world, year)
         historical = years.nations((data/"BNat1935.dat").read_text(encoding="utf-8-sig"), year)
         made[f"BNat{year}.dat"] = nations(historical, w).encode("utf-8-sig")
-        native = map_ports.year_map((data/"MapData1920.dat").read_bytes().decode("utf-8-sig").replace("\r\n", "\n")
-                                    .replace("\n", "\r\n"))          # with the mod's new possessions, installed or not
+        native = map_ports.year_map(map1920_path.read_bytes().decode("utf-8-sig").replace("\r\n", "\n")
+                                    .replace("\n", "\r\n"), base_text=base, year=1920)
         state = years.possessions(native, year)
         made[f"MapData{year}.dat"] = possessions(base, state, w).encode("utf-8-sig")
     for bloc in world["blocs"].values():

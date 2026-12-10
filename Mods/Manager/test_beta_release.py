@@ -47,8 +47,9 @@ class BetaReleaseTests(unittest.TestCase):
         digest, name = self.zip.with_name(self.zip.name+".sha256").read_text().split()
         self.assertEqual((digest, name), (hashlib.sha256(self.zip.read_bytes()).hexdigest(), self.zip.name))
         for name in ("README.txt", "Mods/ModManager/Mod Manager.exe", "Mods/ModManager/modman.pyw",
-                     "Mods/ModManager/updates.py",
+                     "Mods/ModManager/hang_report.py", "Mods/ModManager/updates.py",
                      "Mods/ModManager/LICENSE", "Mods/Manager/mod_loader.py", "Mods/CampaignOverhaul/launch.py",
+                     "Mods/CampaignOverhaul/weekly_runtime.py",
                      "Mods/CampaignOverhaul/frigate_type_sites.json", "Mods/Manager/vendor/capstone/lib/capstone.dll"):
             self.assertIn(name, self.names)
         mods = {name.split("/")[2] for name in self.names if name.startswith("Mods/Library/")}
@@ -85,6 +86,13 @@ class BetaReleaseTests(unittest.TestCase):
         self.assertEqual(research.read_bytes(), package.read_bytes())
         self.assertIn(f"selftest ok: {len(release.SHIPPED)} mods listed, {len(release.SHIPPED)} on",
                       run(game/"Mods/ModManager/modman.pyw", "--selftest").stdout)
+        hang_check = subprocess.run(
+            [sys.executable, "-I", "-c",
+             f"import sys; sys.path.insert(0, {str(game/'Mods/ModManager')!r}); "
+             "import hang_report; print(hang_report.rt.__name__)"],
+            cwd=game, capture_output=True, text=True, timeout=30)
+        self.assertEqual(hang_check.returncode, 0, hang_check.stderr)
+        self.assertEqual(hang_check.stdout.strip(), "weekly_runtime")
         modules = sorted(Path(n).stem for n in self.names if n.startswith("Mods/CampaignOverhaul/") and n.endswith(".py"))
         imported = run("-c", f"import mod_loader, capstone; [__import__(m) for m in {modules}]; "
                              "capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32); import modern_tree; "

@@ -17,13 +17,14 @@ LIMIT = hull_rules.LIMITS["overall"]
 # mod.json setting -> hull_rules.LIMITS key
 SETTINGS = {"max_tons": "overall", "dd_tons": "DD", "cl_tons": "CL", "ca_tons": "CA", "ke_tons": "KE",
             "cvl_tons": "CVL", "cv_tons": "CV", "cvl_aircraft": "CVL_aircraft"}
+OPTIONS = {"free_rules"}
 
 
 def hull_limits(settings):
-    unknown = set(settings) - set(SETTINGS)
+    unknown = set(settings) - set(SETTINGS) - OPTIONS
     if unknown:
         raise ValueError("Unknown large-hulls settings: " + ", ".join(sorted(unknown)))
-    limits = {**hull_rules.LIMITS, **{SETTINGS[key]: value for key, value in settings.items()}}
+    limits = {**hull_rules.LIMITS, **{SETTINGS[key]: value for key, value in settings.items() if key in SETTINGS}}
     # Aircraft limits are signed-byte compares, and the extended machinery table
     # must end before the hook's message strings at allocation+0x8000.
     if not 34 <= limits["CVL_aircraft"] <= 127 or not 90000 <= limits["overall"] <= 280000:
@@ -64,6 +65,7 @@ def build_thunk(address, method, field, maximum, original, limit=LIMIT):
 
 def attach(wait=30, **settings):
     limits = hull_limits(settings)
+    free_rules = bool(settings.get("free_rules", False))
     memory.configure()
     deadline = time.monotonic() + wait
     while True:
@@ -81,7 +83,7 @@ def attach(wait=30, **settings):
             base_now, _ = rt.module_info(pid)
             if prior.get("pid") == pid and prior.get("base") == base_now and prior.get("attached") and rt.report_is_current(REPORT, pid):
                 if rt.read(handle, prior["method"], 5).hex() == prior["replacement"]:
-                    if prior.get("adapter_version") != 10:
+                    if prior.get("adapter_version") != 11:
                         raise ValueError("Close and reopen the game to upgrade the older large-hulls attachment.")
                     for item in prior["patches"]:
                         if rt.read(handle, item["address"], len(bytes.fromhex(item["replacement"]))).hex() != item["replacement"]:
@@ -118,7 +120,7 @@ def attach(wait=30, **settings):
             import ai_runtime
             import live_cheats
             ai_runtime.require_title_screen(handle, live_cheats.discover(blob, text_base))
-            class_plans, strings = hull_rules.class_patches(blob, text_base, allocation, limits)
+            class_plans, strings = hull_rules.class_patches(blob, text_base, allocation, limits, free_rules=free_rules)
             suggestion_plan, suggestion_code = hull_rules.classification_patch(blob, text_base, allocation, limits)
             engine_plans, native_table, new_table, interpolation, engine = hull_rules.machinery_patches(blob, text_base, allocation, limits)
             table = hull_rules.extended_table(rt.read(handle, native_table+100, 9000), limits["overall"])
@@ -151,7 +153,8 @@ def attach(wait=30, **settings):
                     raise ValueError("Hull-rule patch did not verify.")
             saved = {"pid": pid, "base": base, "method": method, "control_field": field, "maximum_field": maximum,
                  "allocation": allocation, "original": original.hex(), "replacement": replacement.hex(),
-                 "adapter_version": 10, "patches": plans, "class_limits": limits, "superstructure_allocation": extra,
+                 "adapter_version": 11, "patches": plans, "class_limits": limits, "free_rules": free_rules,
+                 "superstructure_allocation": extra,
                  "destroyer_fuel": fuel_info,
                  "destroyer_torpedoes": {key: value for key, value in torpedoes.items() if key not in ("blocks", "patches")},
                  "designer_visuals": {key: value for key, value in visuals.items() if key not in ("blocks", "patches")},

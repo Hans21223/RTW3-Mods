@@ -115,7 +115,10 @@ WORLD = dict(blocs=BLOCS, values=VALUES, legacy=LEGACY, asian=ASIAN, growing=Non
 
 def flags(target):
     """60x40 ensigns drawn for the mod (national colours and simple emblems)."""
-    from PIL import Image, ImageDraw
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return
     target.mkdir(parents=True, exist_ok=True)
 
     def canvas(colour):

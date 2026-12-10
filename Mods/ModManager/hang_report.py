@@ -15,14 +15,19 @@ from datetime import datetime
 import json
 from pathlib import Path
 import struct
+import sys
 import time
-
-import weekly_runtime as rt
 
 HOME = Path(__file__).resolve().parent
 GAME = HOME.parent.parent
+OVERHAUL = GAME / "Mods" / "CampaignOverhaul"
+if str(OVERHAUL) not in sys.path:
+    sys.path.insert(0, str(OVERHAUL))
+
+import weekly_runtime as rt
+
 REPORT = HOME / "hang-report.txt"
-HOST_REPORT = GAME / "Mods" / "CampaignOverhaul" / "runtime_host_report.json"
+HOST_REPORT = OVERHAUL / "runtime_host_report.json"
 STATE = GAME / "Mods" / "Manager" / "state.json"
 HUNG_SECONDS, SAMPLES, INTERVAL, STACK = 60, 40, 0.1, 0x10000
 REFERENCE = 0x300000                     # RTW3.exe's base in the mods' addresses (its text at 0x301000)

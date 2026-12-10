@@ -394,20 +394,80 @@ class ElectronicWarfareTests(unittest.TestCase):
         self.assertEqual(world.reg("EIP"), 0x962F5D)
 
     def test_the_nearest_enemy_air_formation_is_returned(self):
-        # formations: (side, aircraft, distance); the native routine always returned none
-        for formations, nearest in ((((5, 4, 9000), (5, 4, 3000), (6, 9, 100), (5, 1, 50)), 1),   # other side, too few
-                                    (((6, 4, 100),), None), ((), None)):
-            world = World(); items = [self.ITEMS+i*0x80 for i in range(len(formations))]
+        # formations: (side, aircraft, status, distance); executes native 0x9666EC (mode 6 = airborne status 6..9).
+        # Grounded/hangared enemy squadrons (status 0..5, 10..12) must be ignored even when closer.
+        for formations, nearest in (
+            (((5, 4, 6, 9000), (5, 4, 7, 3000), (6, 9, 6, 100), (5, 1, 6, 50), (5, 12, 0, 20)), 1),
+            (((5, 12, 0, 100), (5, 8, 2, 200), (5, 6, 5, 300), (5, 6, 10, 400)), None),   # only grounded/non-airborne
+            (((6, 4, 6, 100),), None), ((), None)):
+            world = World(); items = [self.ITEMS+i*0xA0 for i in range(len(formations))]
             world.put(0xA80108, self.UNITS); world.put(self.UNITS+8, len(formations))
-            table = {}
-            for item, (side, count, distance) in zip(items, formations):
-                world.vm.mem_write(item, bytes(0x80)); world.put(item+0x38, side); table[item] = (count, distance)
-            world.stubs.update({0x3B6D6C: lambda: items[world.reg("EDX")], 0x9666EC: lambda: table[world.reg("EAX")][0],
-                                0x5733F4: lambda: table[world.reg("EDX")-0x2C][1]})
+            distances = {}
+            for item, (side, count, status, distance) in zip(items, formations):
+                world.vm.mem_write(item, bytes(0xA0))
+                world.put(item+0x38, side); world.put(item+0x18, count); world.put(item+0x5D, status, 1)
+                distances[item] = distance
+            world.stubs.update({0x3B6D6C: lambda: items[world.reg("EDX")],
+                                0x5733F4: lambda: distances[world.reg("EDX")-0x2C]})
             world.put(STACK+0x8000-4, 0x300100); world.vm.mem_write(0x300100, b"\xc3")
             self.execute(world, 0x977788, 0x300100, EAX=5, EDX=2, ECX=DATA+0xF000, ESP=STACK+0x8000-4)
             self.assertEqual(world.reg("EAX"), items[nearest] if nearest is not None else 0, formations)
             self.assertEqual([world.reg(r) for r in ("EBX", "ESI", "EDI", "EBP")], [0x2345, 0x4567, 0x5678, STACK+0xA000])
+
+    def test_radar_cap_scramble_respects_cap_density_and_never_hijacks_escorts(self):
+        # Exercises 0x9754DB -> cap_scramble -> 0x97554C with native IsFighterRole (0x97C8F0),
+        # GetAircraftCount (0x9666EC) and CAPDensityPercent (0x975854).
+        # units: (carrier, role, count, status, mission, fuel)
+        FORCE, DIV, NATIONS = DATA+0xB000, DATA+0xB400, DATA+0xB800
+        cases = (
+            # Light (0 -> 20%): 16 fighters (8 LJF + 8 HJF), 0 CAP -> scrambles 3 from one ready squadron, leaving 13
+            (0, ((CARRIER, 10, 8, 0, 0, 100), (CARRIER, 11, 8, 0, 0, 100)), 0, 1, [(1, 3, 1, DIV)]),
+            # Light (0 -> 20%): 16 fighters, 3 already on CAP -> quota met, scrambles 0
+            (0, ((CARRIER, 10, 5, 0, 0, 100), (CARRIER, 11, 8, 0, 0, 100), (CARRIER, 10, 3, 6, 2, 100)), 0, 1, []),
+            # Medium (1 -> 40%): 20 fighters (10 F + 10 HJF), 0 CAP -> scrambles at most 4 per trigger
+            (1, ((CARRIER, 0, 10, 0, 0, 100), (CARRIER, 11, 10, 0, 0, 100)), 0, 1, [(1, 4, 1, DIV)]),
+            # Medium (1 -> 40%): 20 fighters, 8 already on CAP -> quota met, leaves 12 for escorts
+            (1, ((CARRIER, 0, 6, 0, 0, 100), (CARRIER, 11, 6, 0, 0, 100), (CARRIER, 0, 8, 6, 2, 100)), 0, 1, []),
+            # Heavy (2 -> 60%): 20 fighters, 8 on CAP -> scrambles 4 (to reach 12)
+            (2, ((CARRIER, 0, 12, 0, 0, 100), (CARRIER, 0, 8, 6, 2, 100)), 0, 1, [(0, 4, 1, DIV)]),
+            # Max (3 -> 100%): only escort (status 2, mission 3) and flying CAP (status 6) -> never hijacks them!
+            (3, ((CARRIER, 10, 4, 2, 3, 100), (CARRIER, 11, 4, 6, 2, 100)), 0, 1, []),
+            # Non-fighter (role 12 = Jet Attack) on deck is never scrambled
+            (3, ((CARRIER, 12, 12, 0, 0, 100),), 0, 1, []),
+            # Damaged flight deck (+0xA72 > 0) or cannot launch -> never scrambles
+            (3, ((CARRIER, 10, 12, 0, 0, 100),), 1, 1, []),
+            (3, ((CARRIER, 10, 12, 0, 0, 100),), 0, 0, []),
+        )
+        for density, units, deck_dmg, can_launch, expected in cases:
+            world = World(); launched = []
+            world.vm.mem_write(CARRIER, bytes(0xB00)); world.put(CARRIER+0x14, 2); world.put(CARRIER+0xA72, deck_dmg)
+            world.vm.mem_write(FORCE, bytes(0x100)); world.put(FORCE+0xA8, density)
+            world.vm.mem_write(NATIONS, bytes(0x400)); world.put(NATIONS+2*0x14E+0x114, 1, 1)
+            world.put(carrier.NATIVE["nations_table"], NATIONS)
+            world.put(0xA80108, self.UNITS); world.put(self.UNITS+8, len(units))
+            items = [self.ITEMS+i*0xA0 for i in range(len(units))]
+            for i, (ship, role, count, status, mission, fuel) in enumerate(units):
+                unit, model = items[i], self.MODELS+i*0x100
+                world.vm.mem_write(unit, bytes(0xA0)); world.vm.mem_write(model, bytes(0x100))
+                world.put(unit+0x4D, ship); world.put(unit+0x10, model); world.put(model+0x81, role, 1)
+                world.put(unit+0x18, count); world.put(unit+0x5D, status, 1)
+                world.put(unit+0x40, mission, 1); world.put(unit+0x28, fuel)
+            world.stubs[0x3B6D6C] = lambda: items[world.reg("EDX")]
+            world.stubs[carrier.NATIVE["can_launch"]] = lambda: can_launch
+            world.stubs[carrier.NATIVE["ship_division"]] = lambda: DIV
+            def on_launch():
+                sp = world.reg("ESP")
+                div = world.get(sp+4)
+                launched.append((items.index(world.reg("EAX")), world.reg("EDX"), world.reg("ECX"), div))
+                # stdcall ret 4: pop return address + 1 stack arg
+                world.vm.reg_write(UC_X86_REG_EIP, world.get(sp))
+                world.vm.reg_write(UC_X86_REG_ESP, sp+8)
+            world.vm.hook_add(UC_HOOK_CODE, lambda vm, addr, sz, _: on_launch() if addr == carrier.NATIVE["launch_cap"] else None)
+            world.put(STACK+0xA000-4, FORCE)
+            self.execute(world, 0x9754DB, 0x97554C, EBX=CARRIER, ESI=0x4567, EBP=STACK+0xA000, ESP=STACK+0x8000)
+            self.assertEqual(launched, expected, (density, units, deck_dmg, can_launch))
+            self.assertEqual([world.reg(r) for r in ("EBX", "ESI", "EBP", "ESP")],
+                             [CARRIER, 0x4567, STACK+0xA000, STACK+0x8000])
 
     def test_sead_research_cuts_sam_effectiveness_against_the_formation(self):
         (arm, _, _), (harm, _, _), (pods, _, _) = tree.SEAD

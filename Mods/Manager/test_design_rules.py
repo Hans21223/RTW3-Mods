@@ -207,11 +207,39 @@ class FreedRuleTests(unittest.TestCase):
         self.assertEqual(allowed(0, 1, researched=False), (False, 1))   # research still needed
         self.assertEqual(allowed(0, 0, researched=False), (True, 0))    # no catapults: nothing to check
 
-    def test_patches_do_not_overlap_other_hull_or_vls_patches(self):
+    def test_default_mode_keeps_tps_tech_year_armour_and_balance_rules(self):
         plans, _ = hull_rules.class_patches(BLOB, BASE, ALLOCATION)
-        spans = sorted((p["address"], p["address"]+len(bytes.fromhex(p["original"]))) for p in plans+self.vls)
-        for (_, end), (start, _) in zip(spans, spans[1:]):
-            self.assertLessEqual(end, start)
+        patched_addrs = {p["address"] for p in plans}
+        # Default mode (free_rules=False) must NOT apply any freed error or catapult skip.
+        self.assertFalse(any(p["label"].startswith("Freed rule:") for p in plans))
+        # Explicitly verify TPS checks, tech/year gates, armour, balance, AV/AMC and CV/CVL minima are untouched.
+        must_keep = (
+            0x5D35A5,  # Ship type cannot have TPS
+            0x5D373B,  # Narrow hull TPS > 1 (>21 kt, triple/quad A/Y, pre-1932 0x278)
+            0x5D377B,  # Narrow hull TPS > 0 (>23 kt, triple/quad A/Y, pre-1932 0x278)
+            0x5D5DE9,  # CL secondary director (0x147)
+            0x5D4973,  # KE > 24 kt missile corvettes (0x27f)
+            0x5D641A,  # Protected cruiser double A/Y (0x206)
+            0x5D40DC,  # Pre-1943 CV 8x8" gun board
+            0x5D4126,  # Pre-1943 CV 8x6" gun board
+            0x5D4DE5,  # AMC > 21 kt before 1925
+            0x5D4E0B,  # AMC > 25 kt
+            0x5D3CE2,  # CVL >= 4 aircraft
+            0x5D3DD8,  # CV > 34 aircraft or > 16000t
+        )
+        for addr in must_keep:
+            self.assertNotIn(addr, patched_addrs, hex(addr))
+        for p in hull_rules.freed_error_patches(BLOB, BASE) + [hull_rules.catapult_patch(BLOB, BASE)]:
+            if "6 inch dual purpose guns" in p["label"]:
+                continue  # Replaced by era/tech-gated thunk (>=1960 & 0x343), not unconditional skip
+            self.assertNotIn(p["address"], patched_addrs, p["label"])
+
+    def test_patches_do_not_overlap_other_hull_or_vls_patches(self):
+        for free_rules in (False, True):
+            plans, _ = hull_rules.class_patches(BLOB, BASE, ALLOCATION, free_rules=free_rules)
+            spans = sorted((p["address"], p["address"]+len(bytes.fromhex(p["original"]))) for p in plans+self.vls)
+            for (_, end), (start, _) in zip(spans, spans[1:]):
+                self.assertLessEqual(end, start, f"free_rules={free_rules}")
 
 
 if __name__ == "__main__":

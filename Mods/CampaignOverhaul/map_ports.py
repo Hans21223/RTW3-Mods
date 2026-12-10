@@ -91,7 +91,7 @@ REGIONS = (
      (("Batum", 41.64, 41.65, 41.45, 41.68, 3), ("Poti", 41.67, 42.15, 41.55, 42.15, 2),
       ("Sukhum", 41.02, 43.00, 40.95, 42.95, 1))),
     ("Black Sea", "Donbass", "Russia", "Soviet Union", (37.8, 47.6), 6, 0, 30, ("Sea of Azov", 36.5, 46.1),
-     (("Mariupol", 37.55, 47.10, 37.55, 46.98, 2), ("Berdyansk", 36.78, 46.76, 36.80, 46.68, 1))),
+     (("Mariupol", 37.55, 47.10, 37.55, 46.92, 2), ("Berdyansk", 36.78, 46.76, 36.80, 46.68, 1))),
     ("Black Sea", "Rostov", "Russia", "Soviet Union", (40.2, 46.9), 4, 0, 30, ("Sea of Azov", 37.6, 46.4),
      (("Taganrog", 38.93, 47.21, 38.90, 47.12, 2), ("Yeysk", 38.27, 46.71, 38.20, 46.75, 1))),
     ("The Mediterranean", "Macedonia", "Neutral", "Neutral", (23.5, 41.0), 5, 0, 40, ("North Aegean", 24.3, 39.6),
@@ -100,7 +100,7 @@ REGIONS = (
     ("The Mediterranean", "Cilicia", "Neutral", "Neutral", (35.3, 37.0), 4, 0, 35, ("Off Cilicia", 34.9, 36.2),
      (("Mersin", 34.63, 36.80, 34.67, 36.58, 3), ("Alexandretta", 36.1061, 36.5558, 35.5261, 36.4158, 3))),
     ("The Mediterranean", "Crete", "Neutral", "Neutral", (24.9, 35.2), 4, 0, 80, ("Off Crete", 25.0, 35.8),
-     (("Heraklion", 25.1597, 35.3281, 25.2019, 35.4144, 3), ("Souda Bay", 24.08, 35.49, 24.25, 35.50, 3))),
+     (("Heraklion", 25.0597, 35.2781, 25.2019, 35.4144, 3), ("Souda Bay", 24.08, 35.49, 24.25, 35.50, 3))),
     ("Indian Ocean", "Kuwait", "Great Britain", "Great Britain", (47.7, 29.3), 3, 1, 10, ("Off Kuwait", 48.8, 29.0),
      (("Kuwait", 47.98, 29.38, 48.20, 29.45, 3),)),
     ("Indian Ocean", "Al-Ahsa", "Neutral", "Neutral", (49.4, 25.6), 3, 1, 10, ("Off Dammam", 50.9, 26.8),
@@ -124,10 +124,48 @@ REGIONS = (
     ("The Caribbean", "ABC Islands", "Neutral", "Neutral", (-68.95, 12.15), 4, 0, 20, ("Off Curacao", -68.6, 12.7),
      (("Willemstad", -68.93, 12.11, -68.93, 12.04, 2), ("Oranjestad", -70.03, 12.52, -70.06, 12.47, 1),
       ("Kralendijk", -68.27, 12.15, -68.32, 12.15, 1))),
-    ("Northern Europe", "The Netherlands", "Neutral", "Neutral", (5.6, 52.3), 10, 0, 60, ("Off the Dutch coast", 3.8, 52.9),
-     (("Den Helder", 4.76, 52.96, 4.70, 52.98, 3), ("Rotterdam", 4.48, 51.92, 4.02, 52.00, 3),
-      ("Vlissingen", 3.57, 51.44, 3.50, 51.42, 2))),
+    ("Northern Europe", "The Netherlands", "Neutral", "Neutral", (5.6, 52.3), 8, 0, 60, ("Off the Dutch coast", 2.4, 52.5),
+     (("Den Helder", 4.76, 52.96, 2.65, 52.98, 3), ("Rotterdam", 4.48, 51.92, 2.65, 52.00, 3),
+      ("Vlissingen", 3.57, 51.44, 2.65, 51.45, 2))),
 )
+
+# Basin-appropriate StartpointRndDist0/1 (nm) for mod-added regions (replacing Chile's Pacific 126/140 nm).
+OPEN_OCEAN_REGIONS = {"Chile", "Peru", "Pakistan", "East Bengal", "Andaman Islands", "Maldives", "Somalia", "ABC Islands"}
+AZOV_REGIONS = {"Donbass", "Rostov"}
+NETHERLANDS_DIST = (35, 40)
+
+# Verified deep coastal-water WaypointLL (outside WorldRTW.LYR land, NoGo.LYR, and RTWShallow.LYR) for all
+# invasion ("X") mission slots that had 00000E 00000N (32 mod regions + 3 partial vanilla + unlocked 1947-2000).
+WAYPOINTS = {
+    ("ABC Islands", 0): (-68.93, 12.04), ("Al-Ahsa", 0): (50.45, 26.65), ("Andaman Islands", 0): (92.76, 11.6),
+    ("Arabia", 0): (38.95, 21.45), ("Argentina", 0): (-56.48, -35.18), ("Austria-Hungary", 0): (13.77, 44.87),
+    ("Brazil", 0): (-50.31, -32.18), ("Bulgaria", 0): (28.15, 43.18), ("Chile", 0): (-71.63, -32.98),
+    ("Cilicia", 0): (34.67, 36.58), ("Crete", 0): (25.2, 35.41), ("Cuba", 4): (-75.98, 19.93),
+    ("Donbass", 0): (37.45, 46.85), ("East Bengal", 0): (91.65, 22.1), ("Eastern Spain", 0): (2.1, 41.2),
+    ("Eastern USA", 0): (-70.19, 42.21), ("Egyptian Red Sea Coast", 0): (32.58, 29.75), ("Georgia", 0): (41.45, 41.68),
+    ("Germany", 1): (8.18, 53.95), ("Germany", 2): (8.18, 53.95), ("Germany", 3): (8.18, 53.95),
+    ("Gulf coast", 0): (-87.21, 30.26), ("Gulf coast", 4): (-87.21, 30.26), ("Iraq", 0): (48.75, 29.75),
+    ("Italian East Coast", 0): (12.5, 45.33), ("Italian East Coast", 2): (12.5, 45.33),
+    ("Italian West Coast", 0): (9.88, 43.98), ("Japan", 0): (129.59, 33.02), ("Japan", 3): (129.59, 33.02),
+    ("Kuban", 0): (37.85, 44.6), ("Kuwait", 0): (48.2, 29.45), ("Macedonia", 0): (22.78, 40.48),
+    ("Maldives", 0): (73.3, -0.6), ("Northern Anatolia", 0): (35.3, 41.95), ("Northern China", 0): (121.18, 27.69),
+    ("Northwestern Spain", 0): (-8.5, 43.5), ("Norway", 4): (5.33, 59.0), ("Odessa", 0): (30.9, 46.35),
+    ("Oman", 0): (58.75, 23.78), ("Pakistan", 0): (66.83, 24.58), ("Palestine", 0): (34.9, 32.92),
+    ("Persia", 0): (56.5, 26.71), ("Peru", 0): (-77.3, -11.98), ("Romania", 0): (28.85, 44.15),
+    ("Rostov", 0): (38.9, 47.12), ("Somalia", 0): (45.45, 1.98), ("Somaliland", 0): (45.0, 10.52),
+    ("Southeastern seaboard", 0): (-75.77, 36.96), ("Southern France", 0): (5.96, 43.03),
+    ("Southern Russia", 0): (33.35, 44.64), ("Sudan", 0): (37.35, 19.62), ("Syria", 0): (35.6, 35.5),
+    ("The Netherlands", 0): (2.6, 52.25), ("Trucial States", 0): (54.3, 24.6), ("Turkey", 0): (26.52, 38.75),
+    ("United Kingdom", 0): (-1.99, 56.23), ("Western France", 0): (-4.79, 48.29), ("Western Russia", 0): (28.36, 60.04),
+    ("Western USA", 0): (-125.72, 48.62), ("Western USA", 2): (-125.72, 48.62),
+}
+
+
+def start_dist(name):
+    if name == "The Netherlands": return NETHERLANDS_DIST
+    if name in AZOV_REGIONS: return (20, 25)
+    if name in OPEN_OCEAN_REGIONS: return (60, 70)
+    return (30, 35)
 
 
 def area_of(lines, name):
@@ -171,10 +209,13 @@ def regions(lines):
         count = int(lines[count_at].split("=")[1])
         last = max([i for i, line in enumerate(lines) if re.match(rf"{area}Possession{count-1}\D", line)] or [count_at])
         title, lon, lat = battle
+        d0, d1 = start_dist(name)
+        wpt = position(*WAYPOINTS[(name, 0)])
         values = dict(Owner=owner, Location=position(*place), Name=name, Value=value, Oil=oil, BaseValue=base,
                       **({"WeatherZone": WEATHER[area_name]} if area_name in WEATHER else {}),
-                      WM0Location=title, WM0CenterPoint=position(lon, lat),
-                      WM0StartPoints0=position(lon+0.4, lat-0.2), WM0StartPoints1=position(lon-0.4, lat+0.2))
+                      WM0Location=title, WM0LastYear=2099, WM0CenterPoint=position(lon, lat),
+                      WM0StartPoints0=position(lon+0.4, lat-0.2), WM0StartPoints1=position(lon-0.4, lat+0.2),
+                      WM0StartpointRndDist0=d0, WM0StartpointRndDist1=d1, WM0WaypointLL=wpt)
         for slot in range(6):
             port = ports[slot] if slot < len(ports) else None
             values.update({f"BaseLocs{slot}": position(*port[1:3]) if port else NOWHERE,
@@ -188,9 +229,42 @@ def regions(lines):
     return lines
 
 
-def year_map(text):
-    """A short-format year map (MapData1920.dat) with REGIONS appended under their 1920 owners. Year maps name the
-    possessions they change, so the area is found by a native possession of it."""
+def year_map(text, base_text=None, year=1920):
+    """Build a clean year map (MapData1890.dat or MapData1920.dat) aligned 1:1 with base_text (MapData.dat)
+    for TMapArea.LoadGameMapData (0x820518) sequential matching, with zero duplicate INI keys.
+    If base_text is omitted (legacy 1-arg call), appends REGIONS to text."""
+    if base_text is not None:
+        # Parse historical owners/values from the vanilla year map (preferring the last occurrence when native
+        # has duplicates, except keeping valid values like Northern Russia = Soviet Union / 200 in 1920).
+        hist = {}
+        for m in re.finditer(
+                r"MapArea\d+Possession\d+Owner=(.*)\r?\nMapArea\d+Possession\d+Name=(.*)\r?\n"
+                r"MapArea\d+Possession\d+Value=(.*)\r?\nMapArea\d+Possession\d+Oil=(.*)\r?\n"
+                r"MapArea\d+Possession\d+BaseValue=(.*)", text):
+            o, n, v, oil, bv = (g.strip() for g in m.groups())
+            hist[n] = (o, v, oil, bv)
+        reg_by_name = {r[1]: r for r in REGIONS}
+        field = {(int(a), int(p), k): v.strip() for a, p, k, v in
+                 re.findall(r"^MapArea(\d+)Possession(\d+)(Owner|Name|Value|Oil|BaseValue)=(.*)$", base_text, flags=re.M)}
+        areas_idx = sorted({a for a, _, _ in field})
+        out = ["[MapAreas]", f"MapAreaCount={len(areas_idx)}"]
+        for a in areas_idx:
+            count = 1 + max(p for x, p, _ in field if x == a)
+            out += [f"MapArea{a}MineLevel{i}=0" for i in range(7)] + [f"MapArea{a}PossessionCount={count}"]
+            for p in range(count):
+                name = field[a, p, "Name"]; key = f"MapArea{a}Possession{p}"
+                if name in reg_by_name:
+                    r = reg_by_name[name]
+                    owner = r[3] if year >= 1920 else r[2]
+                    val, oil, bv = str(r[5]), str(r[6]), str(r[7])
+                elif name in hist:
+                    owner, val, oil, bv = hist[name]
+                else:
+                    owner, val, oil, bv = field[a, p, "Owner"], field[a, p, "Value"], field[a, p, "Oil"], field[a, p, "BaseValue"]
+                out += [f"{key}Owner={owner}", f"{key}Name={name}", f"{key}Value={val}", f"{key}Oil={oil}",
+                        f"{key}BaseValue={bv}", f"{key}Rebellion=0", f"{key}Invaded=-1",
+                        f"{key}InvasionSupport=0", f"{key}BuildingBase=0", f"{key}TakenFrom=-1"]
+        return "\r\n".join(out) + "\r\n"
     lines = text.split("\r\n")
     native = {"The Mediterranean": "Malta", "Indian Ocean": "Ceylon", "The Caribbean": "Jamaica", "Northern Europe": "Norway"}
     for index, (name, _) in enumerate(AREAS):                     # new areas after the native sixteen (0-15)
@@ -216,6 +290,21 @@ def add(text):
     lines = regions(text.split("\r\n"))
     index = {line.split("=", 1)[0]: i for i, line in enumerate(lines) if "=" in line}
     keys = {line.split("=", 1)[1]: line.split("Name=")[0] for line in lines if re.match(r"MapArea\d+Possession\d+Name=", line)}
+    # Ensure all 32 mod regions (including Chile & Peru) have updated WM0LastYear=2099 and basin-appropriate StartpointRndDist.
+    for mod_name in ("Chile", "Peru") + tuple(r[1] for r in REGIONS):
+        if mod_name not in keys: continue
+        key = keys[mod_name]
+        d0, d1 = start_dist(mod_name)
+        for fld, val in (("WM0LastYear", "2099"), ("WM0StartpointRndDist0", str(d0)), ("WM0StartpointRndDist1", str(d1))):
+            if f"{key}{fld}" in index:
+                lines[index[f"{key}{fld}"]] = f"{key}{fld}={val}"
+    # Populate verified coastal-water WaypointLL for all invasion ("X") slots that had 00000E 00000N.
+    for (poss_name, wm), (wlon, wlat) in WAYPOINTS.items():
+        if poss_name not in keys: continue
+        key = keys[poss_name]
+        fld = f"{key}WM{wm}WaypointLL"
+        if fld in index:
+            lines[index[fld]] = f"{fld}={position(wlon, wlat)}"
     fields = lambda slot: ["BaseLocs", "BaseENP", "BaseEP", *(f"BaseNP{slot}{n}" for n in range(4)), "BaseNames", "BaseSizes"]
     for possession, gone in MOVED.items():
         key = keys[possession]
@@ -241,6 +330,12 @@ def add(text):
 
 if __name__ == "__main__":
     path = Path(sys.argv[1])
-    path.write_bytes(add(path.read_bytes().decode("latin-1")).encode("latin-1"))   # byte for byte: mixed encodings
+    updated = add(path.read_bytes().decode("latin-1"))
+    path.write_bytes(updated.encode("latin-1"))   # byte for byte: mixed encodings
     if len(sys.argv) > 2:
-        Path(sys.argv[3]).write_bytes(year_map(Path(sys.argv[2]).read_bytes().decode("latin-1")).encode("latin-1"))
+        year = int(sys.argv[4]) if len(sys.argv) > 4 else 1920
+        raw_in = Path(sys.argv[2]).read_bytes()
+        bom = b"\xef\xbb\xbf" if raw_in.startswith(b"\xef\xbb\xbf") else b""
+        in_text = raw_in[len(bom):].decode("utf-8" if bom else "latin-1")
+        out_text = year_map(in_text, base_text=updated, year=year)
+        Path(sys.argv[3]).write_bytes(b"\xef\xbb\xbf" + out_text.encode("utf-8"))

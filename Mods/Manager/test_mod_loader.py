@@ -398,6 +398,75 @@ class LoaderTests(unittest.TestCase):
         for target in targets.values():
             self.assertFalse((self.game / target).exists())
 
+    def test_add_external_library_folder_with_dll_opt_in_and_idempotent_reimport(self):
+        ext = self.root / "ExternalLibrary"
+        for ident, name, ver, reqs, src_name, target, payload in (
+            ("rtw3loader", "RTW3Loader (needed by DLL mods)", "0.2.1", [], "version.dll", "version.dll", b"MZ-loader"),
+            ("gunnery", "Naval Gunnery Mod V0.8", "0.37.71", ["rtw3loader"], "Naval Guns +.dll", "RTW3Loader/mods/Naval Guns +.dll", b"MZ-gunnery"),
+            ("ship-graphics", "Extended ship graphics (100)", "0.1.0", ["rtw3loader"], "ship_graphics.dll", "RTW3Loader/mods/ship_graphics.dll", b"MZ-gfx"),
+        ):
+            folder = ext / ident
+            (folder / "Files").mkdir(parents=True)
+            (folder / "Files" / src_name).write_bytes(payload)
+            # Matches real RTW3Loader Library manifests: omits "kind" and has empty "description".
+            loader.write_json(folder / "mod.json", {
+                "schema": 1, "id": ident, "name": name, "version": ver, "description": "",
+                "experimental": ident != "rtw3loader", "requires": reqs, "conflicts": [],
+                "files": [{"source": f"Files/{src_name}", "target": target}],
+            })
+
+        # Without opt-in, DLL packages are refused with structured metadata and nothing is written.
+        with self.assertRaises(loader.DllConfirmationRequired) as ctx:
+            loader.add_package(ext)
+        self.assertEqual(set(ctx.exception.dll_files),
+                         {"version.dll", "RTW3Loader/mods/Naval Guns +.dll", "RTW3Loader/mods/ship_graphics.dll"})
+        self.assertEqual(len(ctx.exception.mods), 3)
+        self.assertEqual(list(self.library.iterdir()), [])
+
+        # With explicit opt-in, all 3 are normalized, validated, and installed cleanly.
+        added = loader.add_package(ext, allow_dll_loader=True)
+        self.assertTrue(added["ok"])
+        self.assertEqual(set(added["added"]), {"rtw3loader", "gunnery", "ship-graphics"})
+        self.assertEqual(added["skipped_existing"], [])
+        for ident in ("rtw3loader", "gunnery", "ship-graphics"):
+            manifest = json.loads((self.library / ident / "mod.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["kind"], "data")
+            self.assertTrue(manifest["description"].strip())
+            self.assertTrue(manifest["added"])
+            self.assertTrue(manifest["dll_loader"])
+
+        # Applying gunnery + shared rtw3loader works cleanly and restores cleanly.
+        loader.apply(["rtw3loader", "gunnery"])
+        self.assertEqual((self.game / "version.dll").read_bytes(), b"MZ-loader")
+        self.assertEqual((self.game / "RTW3Loader" / "mods" / "Naval Guns +.dll").read_bytes(), b"MZ-gunnery")
+        loader.apply([])
+        self.assertFalse((self.game / "version.dll").exists())
+        self.assertFalse((self.game / "RTW3Loader" / "mods" / "Naval Guns +.dll").exists())
+
+        # Re-importing the Library skips existing IDs cleanly and imports newly added mods.
+        extra = ext / "extra-tips"
+        (extra / "Files").mkdir(parents=True)
+        (extra / "Files" / "Tips.txt").write_bytes(b"extra tips\r\n")
+        loader.write_json(extra / "mod.json", {
+            "schema": 1, "id": "extra-tips", "name": "Extra Tips", "version": "1.0.0", "description": "",
+            "requires": [], "conflicts": [], "files": [{"source": "Files/Tips.txt", "target": "Data/Tips.txt"}],
+        })
+        reimport = loader.add_package(ext, allow_dll_loader=True)
+        self.assertEqual(reimport["added"], ["extra-tips"])
+        self.assertEqual(set(reimport["skipped_existing"]), {"rtw3loader", "gunnery", "ship-graphics"})
+
+        # Arbitrary Data/*.dll remains blocked even with allow_dll_loader=True.
+        bad = self.root / "BadDll"
+        (bad / "Files").mkdir(parents=True)
+        (bad / "Files" / "evil.dll").write_bytes(b"MZ")
+        loader.write_json(bad / "mod.json", {
+            "schema": 1, "id": "bad-dll", "name": "Bad DLL", "version": "1.0.0", "description": "bad",
+            "kind": "data", "files": [{"source": "Files/evil.dll", "target": "Data/evil.dll"}],
+        })
+        with self.assertRaisesRegex(ValueError, "Unsupported content"):
+            loader.add_package(bad, allow_dll_loader=True)
+        self.assertFalse((self.library / "bad-dll").exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

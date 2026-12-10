@@ -1,11 +1,12 @@
 """The freeze report's address naming, call detection and frame walk, on made-up stacks (no game needed)."""
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import unittest
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE.parent/"ModManager"), str(HERE.parent/"CampaignOverhaul")]
+sys.path.insert(0, str(HERE.parent/"ModManager"))
 import hang_report as hang
 
 GAME, MOD = 0xCB0000, 0x7040000
@@ -38,6 +39,18 @@ class HangReportTests(unittest.TestCase):
         self.assertIn("    3  game 0x300005", report)                   # where it was, in all three samples
         self.assertIn("    3  vls-cells+0x20", report)
         self.assertIn("vls-cells 0x7040000-0x7050000", report)
+
+    def test_imports_cleanly_with_only_modmanager_on_sys_path(self):
+        modman_dir = str(HERE.parent / "ModManager")
+        code = (
+            f"import sys; sys.path.insert(0, {modman_dir!r}); "
+            "import hang_report; "
+            "assert hang_report.rt.__name__ == 'weekly_runtime'; "
+            "print('ok')"
+        )
+        run = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.strip(), "ok")
 
 
 if __name__ == "__main__":

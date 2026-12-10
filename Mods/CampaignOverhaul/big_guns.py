@@ -81,6 +81,9 @@ GUN_LOOPS = (                                                          # loops o
     (0x76DAD4, "83fe15", 2, 1, MAX_CALIBRE+1),     # ... and below 21
     (0x957CFA, "83fe14", 2, 1, MAX_CALIBRE),       # AI SetBatteryCalibre: above 20 shows an error box
     (0x957E75, "b812000000", 1, 4, MAX_CALIBRE),   # AI battleship calibre cap 18 (upsizing past 16: ai_bigger)
+    (0x779620, "837b6d10", 3, 1, MAX_CALIBRE),     # AddStuffToAIDesign: second 16 in cap (per-type cap follows)
+    (0x956768, "83786d12", 3, 1, MAX_CALIBRE),     # AI gun-quality adjustment: 18 in cap
+    (0x94C1B8, "837b6d13", 3, 1, MAX_CALIBRE),     # AIAdjustExistingShip (BB rebuilds): 19 in cap
 )
 # Every nation Guns access (site, native instruction): [r + r*4 + 0x11D] by calibre (0x115, 0x119, 0x121 for
 # two down, one down, one up) and [r + 0x125..0x16D] for one calibre, in research, spies, the designer, AI
@@ -165,23 +168,37 @@ ORDNANCE_LIMITS = ((0x94979F, "bb14000000", 1, 4, MAX_CALIBRE),)   # ... and cou
 # Research: calibres above 20 come no earlier than FIRST_YEAR + YEARS_PER_INCH per inch (40 in: 2000).
 FIRST_YEAR, YEARS_PER_INCH = 1943, 3
 YEAR_GATE = 0x84AD98            # native: year adjusted for the campaign's research speed
+LARGEST_GUN = 0x71F044          # native: GetLargestGunCalibre(nation)
+RESEARCH_COST_STEP = 30000      # cal >= 21 cost: (cal + 2) * 30,000 (seamless from cal 20 = 660,000)
+CAN_CHANGE_CAL = 0x957E94       # native: CanChangeCalibre(design, [design+0x1C], battery, delta, min_quality)
+BIG_GUNS_TRAIT, BIG_GUNS_BB_CUTOFF = 0x1EE, 1965   # nation+0x1EE == 2 (Big Guns): soften 1948 AI BB cutoff
 FIREGUNS_RET = 0x909974         # HandleHit's return address for shells fired by FireGuns
 PENCHECK_RET = 0x91E249         # the penetration accessor's return address inside PenetrationCheck
+SINK_DAMAGE_RET = 0x6231CC      # TdlgSink gunnery test return address for GetShellDamage
+SINK_PEN_RET = 0x627DD2         # TdlgSink gunnery test return address for PenetrationCheck
+SINK_SECAL = 0x464              # TdlgSink.seCal field offset
 INT_TO_STR = 0x328C80
 # Hooks: (name, site, native bytes, kind). jmp: E9 to the code page and NOPs; ja: the jump's target moves there.
 HOOKS = (
     ("research_gate", 0x79C9BE, "83fb117405", "jmp"),               # DoGunResearch: cmp ebx,17; je
     ("research_list", 0x5AA20E, "83fb087c23", "jmp"),               # FillResearchList: dispersion flags from 8 in
+    ("research_cost_1", 0x763EDF, "e860b1fbff", "jmp"),             # DoResearch: display cost for cal >= 21
+    ("research_cost_2", 0x764234, "e80baefbff", "jmp"),             # DoResearch: unlock cost for cal >= 21 (no OOB)
     ("hit_table", 0x8F71F1, "837d24140f8f8f000000", "jmp"),         # HandleHit: VerPen table path up to 20 in
     ("hit_code", 0x8F72A9, "8b45248945fc", "jmp"),                  # HandleHit: hit code kept for missile checks
     ("hit_log", 0x901CEC, "8b45fce88c6fa2ff", "jmp"),               # HandleHit: damage log "N in ... yds"
     ("pen_clamp", 0x91D8D5, "837dfc147e07c745fc14000000", "jmp"),   # penetration accessor: calibre to 20
+    ("he_pen_guard", 0x91D576, "83fe147e1c", "jmp"),                # HE pen helper: no missile HEAT 1222 on guns
+    ("shell_damage", 0x91E752, "03c08945fc", "jmp"),                # GetShellDamage: shell-mass scaling for cal > 20
+    ("shell_cap", 0x91EA4D, "817dfc20030000", "jmp"),               # GetShellDamage: proportional cap above 20 in
     ("crew", 0x93E6D7, "0f87cd000000", "ja"),                       # crew per gun: above 20 -> 10
     ("overgunned", 0x94782A, "0f87d7000000", "ja"),                 # CheckOvergunned: above 20 -> 5000 t
     ("improve", 0x79D20D, "83ff0d7c37", "jmp"),                     # ImproveExistingGuns: calibre picked (2-17)
     ("ai_bigger", 0x779364, "837b6d100f8d3d010000", "jmp"),         # AI battleship upsizing stops at 16 in
+    ("ai_bb_cutoff", 0x77D135, "81389c070000", "jmp"),              # AI 1948 BB cutoff: softened for Big Guns trait
+    ("pen_dialog", 0x623040, "538bd88bc3", "jmp"),                  # TdlgSink.FormShow: raise seCal MaxValue to 40
 )
-IMPROVE_SHARE, RANDOM = 4, 0x307834   # 1 in 4 improvements go to a developed 21-40 in gun below quality 2
+IMPROVE_MIN, IMPROVE_SHARE, RANDOM = 18, 4, 0x307834   # 1 in 4 improvements go to a developed 18-40 in gun (-3..0)
 # The AI keeps upsizing a battleship's main guns past 16 in only while it earns more than it spends each month and
 # holds RESERVE_MONTHS of budget in cash; spare tonnage, development and quality checks stay native.
 MONTHLY_BALANCE, MODIFIED_BUDGET, FUNDS, RESERVE_MONTHS = 0x72D2EC, 0x71F06C, 0x1B5, 2
@@ -196,9 +213,10 @@ RETARGETS = ((0x732957, "0f87e3000000", 0x732A37),     # GunPosOK: wing position
              (0x5D6EE9, "0f87b4000000", 0x5D6F8D))     # cbTypeChange: "ammo allowance on the low side" below 70
 CODE = dict(allocator=0x000, research_gate=0x080, research_list=0x100, hit_table=0x180, hit_code=0x200,
             hit_log=0x280, pen_clamp=0x300, crew=0x380, overgunned=0x400, improve=0x480, ai_bigger=0x580,
-            firepower=0x600, size=0x680)
+            firepower=0x680, research_cost_1=0x700, research_cost_2=0x780, ai_bb_cutoff=0x800,
+            he_pen_guard=0x880, shell_damage=0x900, shell_cap=0x980, pen_dialog=0xA00, size=0xA80)
 MAIN, NATIONS, SPIN_VMT, SPIN_MAX = 0xA23000, 0xAE4, 0x58F214, 0x30C   # main global, its nation TList, TSpinEdit
-LAYOUT = dict(table=0x0000, ordnance=0x2800, code=0x3000, size=0x4000)
+LAYOUT = dict(table=0x0000, ordnance=0x2800, code=0x3000, size=0x4000, mirror=0x4000, mirror_size=0x1000)
 REPORT = Path(__file__).with_name("big_guns_report.json")
 
 
@@ -218,8 +236,60 @@ def limit_changes(limits):
             for site, native, at, size, value in limits]
 
 
-def gun_changes():
-    return [(site, bytes.fromhex(native), moved(bytes.fromhex(native))) for site, native in GUN_SITES]+limit_changes(GUN_LOOPS)
+def gun_write_sites():
+    """Subset of GUN_SITES that write to TBuilderNation.Guns[] (MOV [mem], reg / MOV [mem], imm)."""
+    return [(site, native) for site, native in GUN_SITES if bytes.fromhex(native)[0] in (0x89, 0xC7)]
+
+
+def gun_changes(mirror_native=False):
+    if not mirror_native:
+        return [(site, bytes.fromhex(native), moved(bytes.fromhex(native))) for site, native in GUN_SITES]+limit_changes(GUN_LOOPS)
+    writes = {site for site, _ in gun_write_sites()}
+    return ([(site, bytes.fromhex(native), moved(bytes.fromhex(native))) for site, native in GUN_SITES if site not in writes]
+            + limit_changes(GUN_LOOPS))
+
+
+def mirror_code_and_plans(blob, base, mirror_page):
+    """Build write-mirroring stubs on mirror_page and JMP patch plans for every TBuilderNation.Guns[] write site.
+
+    Each write updates the relocated Guns[0..41] slot as usual AND mirrors calibres 2-20 into the unused native
+    nation+0x11D+4*c slots so external DLL mods (e.g. RTW3Loader's Naval Guns +.dll) read accurate gun qualities.
+    Preserves all registers and EFLAGS.
+    """
+    from hull_rules import patch
+    delta = base - REFERENCE
+    code_buf = bytearray()
+    plans_out = []
+    for site, native in gun_write_sites():
+        old = bytes.fromhex(native)
+        at = site + delta
+        if blob[at-base:at-base+len(old)] != old:
+            raise ValueError(f"Unsupported native code for nation gun mirror at {site:#x}.")
+        reloc = moved(old)
+        stub_addr = mirror_page + len(code_buf)
+        modrm = old[1]
+        if (modrm & 7) == 4:   # SIB indexed write: [base + idx*4 + 0x11D]
+            idx = (old[2] >> 3) & 7
+            stub = bytearray()
+            stub += reloc
+            stub += b"\x9c"                                              # pushfd
+            stub += bytes([0x83, 0xF8 | idx, 0x02])                      # cmp idx, 2
+            stub += bytes([0x72, len(old) + 5])                          # jb skip
+            stub += bytes([0x83, 0xF8 | idx, NATIVE_MAX])                # cmp idx, 20
+            stub += bytes([0x77, len(old)])                              # ja skip
+            stub += old                                                  # mirror write to native +0x11D+4*idx
+            stub += b"\x9d"                                              # popfd
+        else:                  # Fixed-calibre write (0x125..0x16D, always 2 <= cal <= 20)
+            stub = bytearray(reloc + old)
+        ret_addr = at + len(old)
+        jmp_back = b"\xe9" + struct.pack("<i", ret_addr - (stub_addr + len(stub) + 5))
+        stub += jmp_back
+        code_buf += stub
+        new_site = b"\xe9" + struct.pack("<i", stub_addr - at - 5) + b"\x90" * (len(old) - 5)
+        plans_out.append(patch(f"Nation gun mirror ({site:#x})", at, old, new_site))
+    if len(code_buf) > LAYOUT["mirror_size"]:
+        raise ValueError("Big guns mirror code exceeds its allocated page.")
+    return bytes(code_buf), plans_out
 
 
 def retarget_changes():
@@ -278,7 +348,7 @@ def allocator(address, base):
     return c.finish()
 
 
-def nation_plans(blob, base, new_instance):
+def nation_plans(blob, base, new_instance, *, mirror_native=False):
     """Patch plans giving every nation Guns[0..41] past its native fields (new_instance: allocator's address)."""
     from hull_rules import patch
     delta = base-REFERENCE
@@ -288,7 +358,7 @@ def nation_plans(blob, base, new_instance):
             or live(NEW_INSTANCE, len(NEW_INSTANCE_CODE)//2) != bytes.fromhex(NEW_INSTANCE_CODE)):
         raise ValueError("Unsupported native nation class.")
     return ([patch("Nation gun levels: allocator", NATION_VMT-0x0C+delta, slot, struct.pack("<I", new_instance))]
-            + checked(blob, base, gun_changes(), f"Nation gun levels to {MAX_CALIBRE} in"))
+            + checked(blob, base, gun_changes(mirror_native=mirror_native), f"Nation gun levels to {MAX_CALIBRE} in"))
 
 
 def code(page, base):
@@ -349,17 +419,17 @@ def code(page, base):
     out["overgunned"] = c.finish()
 
     c = at("improve")         # EDI the calibre ImproveExistingGuns picked, [ebp-4] the nation
-    def big_level(reg, skip):  # [edx+ebx*4+GUNS] into reg (0 eax, 1 ecx): skip unless -3..1 (improvable)
+    def big_level(reg, skip):  # [edx+ebx*4+GUNS] into reg (0 eax, 1 ecx): skip unless -3..0 (improvable; Q+2 blocked >=6")
         c.emit(bytes([0x8b, 0x84 | reg << 3, 0x9a])); c.u32(GUNS)
-        c.emit(bytes([0x83, 0xf8 | reg, 0x01])); c.branch(b"\x0f\x8f", skip)
+        c.emit(bytes([0x83, 0xf8 | reg, 0x00])); c.branch(b"\x0f\x8f", skip)
         c.emit(bytes([0x83, 0xf8 | reg, 0xfd])); c.branch(b"\x0f\x8c", skip)
-    c.emit(b"\x53\x8b\x55\xfc\x33\xc9\xbb"); c.u32(NATIVE_MAX+1)              # count improvable 21-40 in guns
+    c.emit(b"\x53\x8b\x55\xfc\x33\xc9\xbb"); c.u32(IMPROVE_MIN)               # count improvable 18-40 in guns
     c.mark("count"); big_level(0, "next"); c.emit(b"\x41")
     c.mark("next"); c.emit(b"\x43\x83\xfb"+bytes([MAX_CALIBRE+1])); c.branch(b"\x0f\x8c", "count")
     c.emit(b"\x85\xc9"); c.branch(b"\x0f\x84", "native")
     c.emit(b"\x51\xb8"); c.u32(IMPROVE_SHARE); c.branch(b"\xe8", RANDOM+d); c.emit(b"\x59\x85\xc0"); c.branch(b"\x0f\x85", "native")
     c.emit(b"\x8b\xc1"); c.branch(b"\xe8", RANDOM+d)                            # which one
-    c.emit(b"\x8b\x55\xfc\xbb"); c.u32(NATIVE_MAX+1)
+    c.emit(b"\x8b\x55\xfc\xbb"); c.u32(IMPROVE_MIN)
     c.mark("find"); big_level(1, "skip"); c.emit(b"\x48"); c.branch(b"\x0f\x88", "found")
     c.mark("skip"); c.emit(b"\x43\x83\xfb"+bytes([MAX_CALIBRE+1])); c.branch(b"\x0f\x8c", "find"); c.branch(b"\xe9", "native")
     c.mark("found"); c.emit(b"\x8b\xfb\x5b"); c.branch(b"\xe9", 0x79D249+d)    # improve it like any other gun
@@ -373,7 +443,15 @@ def code(page, base):
     c.emit(b"\x8b\xc3"); c.branch(b"\xe8", MODIFIED_BUDGET+d)                       # yearly budget
     c.emit(b"\x6b\xc0"+bytes([RESERVE_MONTHS])+b"\x8b\x8b"); c.u32(FUNDS)
     c.emit(b"\x6b\xc9\x0c\x3b\xc8"); c.branch(b"\x0f\x8c", "no")                    # funds*12 < budget*months
-    c.emit(b"\x5b"); c.branch(b"\xe9", 0x77936E+d)                                   # native checks, then +1 in
+    c.emit(b"\x5b")                                                                  # restore EBX design
+    # Above 16 in: accept Q0 (min_quality=0) and try +1 in, then +2 in (jumps skipped 17"/19").
+    c.emit(b"\x6a\x01\x6a\x00\x8b\x53\x1c\xb9\x01\x00\x00\x00\x8b\xc3")
+    c.branch(b"\xe8", CAN_CHANGE_CAL+d)
+    c.emit(b"\x84\xc0"); c.branch(b"\x0f\x85", 0x779389+d)                          # +1 in OK -> native set
+    c.emit(b"\x6a\x02\x6a\x00\x8b\x53\x1c\xb9\x01\x00\x00\x00\x8b\xc3")
+    c.branch(b"\xe8", CAN_CHANGE_CAL+d)
+    c.emit(b"\x84\xc0"); c.branch(b"\x0f\x84", 0x7794AB+d)                          # neither +1 nor +2 OK
+    c.emit(b"\x8b\x43\x6d\x83\xc0\x02\x50"); c.branch(b"\xe9", 0x77938E+d)          # push cal+2 -> SetBatteryCalibre
     c.mark("no"); c.emit(b"\x5b"); c.branch(b"\xe9", 0x7794AB+d)
     out["ai_bigger"] = c.finish()
 
@@ -383,6 +461,52 @@ def code(page, base):
     c.emit(b"\x8b\xd1\x0f\xaf\xd1\x0f\xaf\xd1\x0f\xaf\xc2\x33\xd2\xb9"); c.u32(NATIVE_MAX**3); c.emit(b"\xf7\xf1")
     c.mark("done"); c.emit(b"\x5b\xc3")
     out["firepower"] = c.finish()
+
+    for name, native_cont, skip_to in (("research_cost_1", 0x763EE4, 0x763EFC),
+                                       ("research_cost_2", 0x764239, 0x764251)):
+        c = at(name)          # DoResearch: cal >= 21 uses (cal+2)*30,000, avoiding zero BSS (21-35) & OOB MAIN (36-40)
+        c.branch(b"\xe8", LARGEST_GUN+d)
+        c.emit(b"\x83\xf8"+bytes([NATIVE_MAX])); c.branch(b"\x0f\x8e", native_cont+d)
+        c.emit(b"\x83\xc0\x02\x69\xc0"); c.u32(RESEARCH_COST_STEP)
+        c.branch(b"\xe9", skip_to+d)
+        out[name] = c.finish()
+
+    c = at("ai_bb_cutoff")    # EAX year ptr, [ESI] nation ptr: soften 1948 AI BB->CV cutoff to 1965 for Big Guns trait
+    c.emit(b"\x81\x38"); c.u32(1948); c.branch(b"\x0f\x8e", 0x77D15F+d)
+    c.emit(b"\x8b\x16\x80\xba"); c.u32(BIG_GUNS_TRAIT); c.emit(b"\x02"); c.branch(b"\x0f\x85", 0x77D13D+d)
+    c.emit(b"\x81\x38"); c.u32(BIG_GUNS_BB_CUTOFF); c.branch(b"\x0f\x8e", 0x77D15F+d)
+    c.branch(b"\xe9", 0x77D13D+d)
+    out["ai_bb_cutoff"] = c.finish()
+
+    c = at("he_pen_guard")    # 0x91D390: ESI calibre (+0..1), EBP PenetrationCheck frame -> no HEAT 1222 for gun shells
+    c.emit(b"\x83\xfe"+bytes([NATIVE_MAX])); c.branch(b"\x0f\x8e", 0x91D597+d)
+    c.emit(b"\x81\x7d\x04"); c.u32(SINK_PEN_RET+d); c.branch(b"\x0f\x84", 0x91D597+d)
+    c.emit(b"\x8b\x45\x00\x81\x78\x04"+fire); c.branch(b"\x0f\x84", 0x91D597+d)
+    c.branch(b"\xe9", 0x91D57B+d)
+    out["he_pen_guard"] = c.finish()
+
+    c = at("shell_damage")    # GetShellDamage: EDI calibre, EAX Random(0.8*cal^2); [ebp-8] holds damage cap for shell_cap
+    c.emit(b"\x03\xc0\xc7\x45\xf8"); c.u32(800)                                     # native *2; default cap 800
+    c.emit(b"\x83\xff"+bytes([NATIVE_MAX])); c.branch(b"\x0f\x8e", "store")
+    c.emit(b"\x81\x7d\x04"); c.u32(SINK_DAMAGE_RET+d); c.branch(b"\x0f\x84", "scale")
+    c.emit(b"\x8b\x55\x00\x81\x7a\x04"+fire); c.branch(b"\x0f\x85", "store")        # missiles/bombs stay native
+    c.mark("scale")
+    c.emit(b"\x0f\xaf\xc7\x99\xb9"); c.u32(NATIVE_MAX); c.emit(b"\xf7\xf9")         # eax = eax * cal / 20 (cal^3 mass)
+    c.emit(b"\x6b\xd7\x28\x89\x55\xf8")                                             # [ebp-8] = 40 * cal (= 800 * cal/20)
+    c.mark("store"); c.emit(b"\x89\x45\xfc"); c.branch(b"\xe9", 0x91E757+d)
+    out["shell_damage"] = c.finish()
+
+    c = at("shell_cap")       # GetShellDamage: compare [ebp-4] against cap in [ebp-8] (800 native, 40*cal for cal > 20)
+    c.emit(b"\x8b\x45\xf8\x39\x45\xfc"); c.branch(b"\x0f\x8e", 0x91EAC4+d)
+    c.branch(b"\xe9", 0x91EA56+d)
+    out["shell_cap"] = c.finish()
+
+    c = at("pen_dialog")      # TdlgSink.FormShow: EAX form -> raise seCal.MaxValue to MAX_CALIBRE
+    c.emit(b"\x53\x8b\xd8\x8b\x93"); c.u32(SINK_SECAL); c.emit(b"\x85\xd2"); c.branch(b"\x0f\x84", "done")
+    c.emit(b"\x81\x3a"); c.u32(SPIN_VMT+d); c.branch(b"\x0f\x85", "done")
+    c.emit(b"\xc7\x82"); c.u32(SPIN_MAX); c.u32(MAX_CALIBRE)
+    c.mark("done"); c.emit(b"\x8b\xc3"); c.branch(b"\xe9", 0x623045+d)
+    out["pen_dialog"] = c.finish()
 
     for name, body in out.items():
         if len(body) > min(v for k, v in CODE.items() if v > CODE[name])-CODE[name]:
@@ -418,6 +542,10 @@ def native_bytes(code):
         out[at:at+len(old)] = old
     for site, old, new in limit_changes(LIMITS+ORDNANCE_LIMITS)+gun_changes()+retarget_changes():
         if code[site-REFERENCE:site-REFERENCE+len(new)] == new: restore(site-REFERENCE, old)
+    for site, native in gun_write_sites():
+        old, at = bytes.fromhex(native), site-REFERENCE
+        now = code[at:at+len(old)]
+        if now[:1] == b"\xe9" and now[5:] == b"\x90"*(len(old)-5): restore(at, old)
     for name, site, native, kind in HOOKS:
         old, at = bytes.fromhex(native), site-REFERENCE
         now = code[at:at+len(old)]
@@ -524,14 +652,21 @@ def attach(wait=30):
         gun = table(read(TABLE+delta, (NATIVE_MAX-1)*BLOCK), data, struct.unpack("<i", read(VERPEN_FACTOR+delta, 4))[0],
                     struct.unpack("<f", read(ROF_DIVISOR+delta, 4))[0])
         records = ordnance(read(ORDNANCE+delta, (NATIVE_MAX+1)*RECORD), data/ORDNANCE_FILE)
-        page = rt.K.VirtualAllocEx(handle, None, LAYOUT["size"], 0x3000, 0x40)
+        mirror_native = (rt.GAME / "version.dll").is_file()
+        alloc_size = LAYOUT["size"] + (LAYOUT["mirror_size"] if mirror_native else 0)
+        page = rt.K.VirtualAllocEx(handle, None, alloc_size, 0x3000, 0x40)
         if not page: raise rt.win_error("Cannot allocate the big gun tables")
         memory.write(handle, page+LAYOUT["table"], gun)
         memory.write(handle, page+LAYOUT["ordnance"], records)
         for name, body in code(page+LAYOUT["code"], base).items(): memory.write(handle, page+LAYOUT["code"]+CODE[name], body)
-        rt.K.FlushInstructionCache(handle, page+LAYOUT["code"], CODE["size"])
+        mirror_patch_items = []
+        if mirror_native:
+            mirror_bytes, mirror_patch_items = mirror_code_and_plans(blob, base, page+LAYOUT["mirror"])
+            memory.write(handle, page+LAYOUT["mirror"], mirror_bytes)
+        rt.K.FlushInstructionCache(handle, page+LAYOUT["code"], CODE["size"] + (LAYOUT["mirror_size"] if mirror_native else 0))
         items = (plans(blob, base, page+LAYOUT["table"]) + ordnance_plans(blob, base, page+LAYOUT["ordnance"])
-                 + nation_plans(blob, base, page+LAYOUT["code"]+CODE["allocator"]) + hook_plans(blob, base, page+LAYOUT["code"])
+                 + nation_plans(blob, base, page+LAYOUT["code"]+CODE["allocator"], mirror_native=mirror_native)
+                 + mirror_patch_items + hook_plans(blob, base, page+LAYOUT["code"])
                  + [patch("Main calibre box up to 40 in", spin+SPIN_MAX, struct.pack("<i", NATIVE_MAX), struct.pack("<i", MAX_CALIBRE))])
         verify(handle, items, "original")
         applied = []
@@ -544,8 +679,12 @@ def attach(wait=30):
             for item in reversed(applied):
                 rt.write_code(handle, item["address"], bytes.fromhex(item["replacement"]), bytes.fromhex(item["original"]))
             raise
+        import gunnery_big_guns
+        gunnery_ext = gunnery_big_guns.attach_to_loaded(handle, pid, module_base, page+LAYOUT["table"], page+LAYOUT["ordnance"])
         saved = dict(pid=pid, base=module_base, attached=True, page=page, patches=items, max_calibre=MAX_CALIBRE,
                      first_year=FIRST_YEAR, years_per_inch=YEARS_PER_INCH)
+        if gunnery_ext is not None:
+            saved["gunnery_40in"] = gunnery_ext
         REPORT.write_text(json.dumps(saved, indent=2)+"\n", encoding="utf-8")
         return saved
     finally: rt.K.CloseHandle(handle)
@@ -574,6 +713,9 @@ def detach():
         main = u32(MAIN+delta)
         if main and u32(main+NATIONS) and u32(u32(main+NATIONS)+8):   # their gun levels live past the native object
             raise ValueError("Big guns stays attached while nations are loaded. Close RTW3 to remove it.")
+        if saved.get("gunnery_40in"):
+            import gunnery_big_guns
+            gunnery_big_guns.detach_from_loaded(handle, saved["pid"], saved["gunnery_40in"])
         verify(handle, saved["patches"], "replacement")
         for item in reversed(saved["patches"]):
             rt.write_code(handle, item["address"], bytes.fromhex(item["replacement"]), bytes.fromhex(item["original"]))

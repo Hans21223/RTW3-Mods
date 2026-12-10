@@ -14,6 +14,10 @@
       "target": "Data/MapData.dat"
     },
     {
+      "source": "Files/Data/MapData1890.dat",
+      "target": "Data/MapData1890.dat"
+    },
+    {
       "source": "Files/Data/MapData1920.dat",
       "target": "Data/MapData1920.dat"
     }

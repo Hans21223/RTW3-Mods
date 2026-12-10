@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "id": "naval-gunnery-2030",
+  "name": "Naval Gunnery Mod - 1890-2030 Expansion",
+  "version": "0.1.0",
+  "description": "Extends Naval Gunnery Mod V0.8's RTW3Loader/gunnery.ini progression from the 1930s to 2030 using existing Timeline 2030 and Cold War research IDs: adds 5 modern propellants (stabilized Cold War, LOVA, base-bleed, composite, ETC), 4 autoloading breeches (1945-2030), extended shell/charge limits, and VelMax=4200 ft/s while preserving 1890-1945 balance verbatim.",
+  "kind": "data",
+  "dll_loader": true,
+  "experimental": true,
+  "requires": [
+    "naval-gunnery-mod",
+    "timeline-2030"
+  ],
+  "conflicts": [],
+  "files": [
+    {
+      "source": "Files/RTW3Loader/gunnery.ini",
+      "target": "RTW3Loader/gunnery.ini"
+    }
+  ]
+}

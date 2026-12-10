@@ -12,7 +12,8 @@ import sys
 
 MODS = Path(__file__).resolve().parents[1]
 PATTERNS = ("CampaignOverhaul/*.py", "CampaignOverhaul/README.md", "CampaignOverhaul/events.json",
-            "CampaignOverhaul/frigate_type_sites.json", "CampaignOverhaul/historical_hulls.json",
+            "CampaignOverhaul/event_outcomes.json", "CampaignOverhaul/frigate_type_sites.json",
+            "CampaignOverhaul/historical_hulls.json",
             "Manager/*.py", "Manager/*.md", "Manager/*.cs", "Manager/*.ps1",
             "ModManager/modman.pyw", "ModManager/updates.py", "ModManager/hang_report.py", "ModManager/README.txt",
             "ModManager/LICENSE",
@@ -50,8 +51,12 @@ def files():
     """{repository path: file}."""
     found = {p for pattern in PATTERNS for p in MODS.glob(pattern) if p.is_file()}
     for manifest in (MODS/"Library").glob("*/mod.json"):
+        items = json.loads(manifest.read_text(encoding="utf-8-sig")).get("files", [])
+        # Skip locally imported third-party binary/DLL-loader packages (e.g. RTW3Loader DLLs).
+        if any(re.search(r"\.(exe|dll|bin)$", item["source"].lower()) for item in items):
+            continue
         found.add(manifest)
-        found.update(manifest.parent/item["source"] for item in json.loads(manifest.read_text(encoding="utf-8-sig")).get("files", []))
+        found.update(manifest.parent/item["source"] for item in items)
     exported = {"Mods/" + p.relative_to(MODS).as_posix(): p for p in found}
     forbidden = secrets()
     for name, path in exported.items():

@@ -118,24 +118,26 @@ def parse_events(raw):
 
 
 EVENT_CONSEQUENCES = {
-    1: "technology-sharing agreement",
+    1: "36-month technology-sharing agreement",
     2: "treaty negotiations",
-    3: "submarine build requirement",
-    4: "submarine build requirement",
-    5: "destroyer build requirement",
-    6: "destroyer build requirement",
-    7: "cruiser build requirement",
-    8: "cruiser build requirement",
+    3: "large submarine build requirement",
+    4: "small submarine build requirement",
+    5: "large destroyer build requirement",
+    6: "small destroyer build requirement",
+    7: "large cruiser build requirement",
+    8: "small cruiser build requirement",
     9: "battleship build requirement",
     10: "reduced battleship build requirement",
     11: "social reform proposal",
     12: "unrest increase",
     13: "technology leak risk",
-    14: "technology gain",
+    14: "technology gain, Funds -500",
     15: "possible unrest increase",
     16: "possible unrest relief",
     20: "sabotage operation",
     25: "possession rebellion risk",
+    26: "support rebels",
+    27: "help suppress rebels",
     30: "cruiser colonial deployment",
     31: "battleship colonial deployment",
     40: "arms-control talks",
@@ -144,7 +146,7 @@ EVENT_CONSEQUENCES = {
     51: "low-chance peace negotiations",
     52: "peace on victory terms",
     53: "peace on defeat terms",
-    54: "peace negotiations",
+    54: "peace on defeat terms",
     55: "peace with gains",
     56: "continue the war",
     60: "army setback risk",
@@ -154,14 +156,55 @@ EVENT_CONSEQUENCES = {
     70: "base resources -500",
     71: "base resources +500",
     72: "half-maintenance cost",
+    73: "Corruption +5",
+    74: "Corruption -5",
 }
 
 
-def event_effect_hint(row):
-    """One response's effects: its non-zero Budget, Prestige and Tension and its special outcome."""
-    parts = [f"{label} {int(value):+d}" for label, value in zip(("Budget", "Prestige", "Tension"), row[1:4])
-             if value.strip() and int(value)]
+def tension_scope(row, group=None):
+    """Describe which nation(s) a non-zero Tension effect targets."""
+    anat = int(row[4]) if row[4].strip() else 0
+    if anat == 10:
+        return "all powers"
+    if anat == 11:
+        return "most tense"
+    if anat == 15:
+        return "selected nation"
+    if anat == 99:
+        qnat = int(group[0][1]) if group and group[0][1].strip() else 0
+        if qnat == 15:
+            return "selected nation"
+        if qnat == 11:
+            return "most tense"
+        if qnat == 10:
+            return "all powers"
+        return "XX"
+    return f"nation {anat}"
+
+
+def event_effect_hint(row, group=None):
+    """One response's exact mechanical effects matching RTW3's TdlgEventAnswer.Execute rules."""
+    parts = []
+    budget = int(row[1]) if row[1].strip() else 0
+    prestige = int(row[2]) if row[2].strip() else 0
+    tension = int(row[3]) if row[3].strip() else 0
     condition = int(row[5]) if row[5].strip() else 0
+    if budget:
+        if abs(budget) > 10:
+            note = f"Base Resources {budget:+d}"
+            if group is not None:
+                budgets = [int(r[1]) if r[1].strip() else 0 for r in group[1:]]
+                if all(b > 10 for b in budgets):
+                    note += " (global boom)"
+                elif all(b < -10 for b in budgets):
+                    note += " (global recession)"
+            parts.append(note)
+        else:
+            parts.append(f"Budget {budget:+d}")
+    if prestige:
+        parts.append(f"Prestige {prestige:+d}")
+    if tension:
+        parts.append(f"Tension {tension:+d} ({tension_scope(row, group)})")
     if condition:
         parts.append(EVENT_CONSEQUENCES.get(condition, f"native condition {condition}"))
     return ", ".join(parts) or "no change"
@@ -256,9 +299,8 @@ def render_events():
         active = [row for row in group[1:] if row != ["", "", "", "", "", "0"]]
         if len(active) != 3:
             raise ValueError(f"Slot {slot} must present three distinct, active responses; found {len(active)}.")
-        # The answer buttons are one line 737/849/737 px wide and clip what doesn't fit (XX/YY grow into nation
-        # names); the question label wraps over five lines, and every question plus this fits in four.
-        group[0][0] += " Effects: " + " ".join(f"({n}) {event_effect_hint(row)}." for n, row in enumerate(active, 1))
+        # Prompts stay clean (no inline "Effects: (1)...(2)...(3)..." clutter);
+        # unified runtime hover tooltips + readout bar in event_readouts.py cover all 202 events.
 
     newline = "\r\n" if b"\r\n" in original else "\n"
     rendered = newline.join(";".join(row) for group in groups for row in group)
@@ -404,9 +446,22 @@ def verify():
     print(f"Rollback backup: {record['backup']}")
 
 
+def build_package():
+    output, changed, total = render_events()
+    dest = GAME / "Mods" / "Library" / "campaign-events" / "Files" / "Data" / "Events.dat"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    temp = dest.with_suffix(".dat.tmp")
+    temp.write_bytes(output)
+    temp.replace(dest)
+    if dest.read_bytes() != output:
+        raise ValueError("Packaged Events.dat verification failed.")
+    print(f"Built {dest} ({len(output)} bytes, {total} event groups, 300 active choices).")
+    return dest
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("upgrade", "apply-events", "restore-events", "restore-update", "verify", "status"))
+    parser.add_argument("command", choices=("upgrade", "apply-events", "restore-events", "restore-update", "verify", "status", "build-package"))
     parser.add_argument("--source", type=Path, default=Path(r"D:\SteamLibrary\steamapps\common\Rule the Waves 3"))
     args = parser.parse_args()
     try:
@@ -420,6 +475,8 @@ def main():
             restore_update()
         elif args.command == "verify":
             verify()
+        elif args.command == "build-package":
+            build_package()
         else:
             current = state()
             print(json.dumps({"game": str(GAME), "updated": current.get("upgrade", {}).get("complete", False), "events": current.get("events", False), "weekly": "experimental runtime attachment only"}, indent=2))

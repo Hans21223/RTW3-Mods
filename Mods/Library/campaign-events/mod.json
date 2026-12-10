@@ -2,13 +2,16 @@
   "schema": 1,
   "id": "campaign-events",
   "name": "Naval Staff Briefings",
-  "version": "1.3.1",
+  "version": "2.0.0",
   "author": "Local campaign mod",
-  "description": "Revises all 100 campaign event groups, including stock, modern and Cold War scenarios. Each event lists its three responses' Budget, Prestige and Tension effects after the question; 26 formerly two-choice events gain a third response. Disables the high-funds Parliament budget-cut event. Includes 13 modern events (1950-2050) and six Cold War events (1947-1990).",
-  "kind": "data",
+  "description": "Revises all 100 campaign event groups (stock, modern 1950-2050, and Cold War 1947-1990) with three balanced choices each, clean prompts (no inline Effects clutter), zero Illegal nation index crashes, fixed Cold War/modern operational crisis mechanics, and shortened answer captions that never clip at 100% DPI. Paired with the event-readouts runtime adapter for unified hover tooltips and a selected/hovered readout bar covering all 202 campaign events (100 Events.dat + 102 hardcoded ExecuteGeneral) plus a high-DPI prompt-width fix.",
+  "kind": "runtime",
   "experimental": false,
   "requires": [],
   "conflicts": [],
+  "runtime": {
+    "adapter": "event-readouts"
+  },
   "files": [
     {
       "source": "Files/Data/Events.dat",

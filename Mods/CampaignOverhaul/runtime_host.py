@@ -3,6 +3,7 @@
 Adapters retain their own transactions. A later adapter failure requires a game
 restart; this host deliberately does not pretend to undo another adapter's state.
 """
+import bisect
 import datetime as dt
 import json
 from pathlib import Path
@@ -44,17 +45,47 @@ def wait_session(pid, timeout=60):
 
 
 class HookLedger:
-    """Guard writes through rt.write_code; allow exact owner rollback only."""
-    def __init__(self, writer, reader):
-        self.writer, self.reader = writer, reader
+    """Guard writes through rt.write_code / rt.write_code_batch; allow exact owner rollback only."""
+    def __init__(self, writer, reader, batch_writer=None):
+        self.writer, self.reader, self.batch_writer = writer, reader, batch_writer
         self.owner = None
         self.hooks = []
+        self._starts = []
+        self._sorted = []
+
+    def _overlaps(self, address, size):
+        end = address + size
+        idx = bisect.bisect_right(self._starts, address)
+        i = idx - 1 if idx > 0 else 0
+        found = []
+        while i < len(self._starts) and self._starts[i] < end:
+            item = self._sorted[i]
+            if address < item["address"] + item["size"] and item["address"] < end:
+                found.append(item)
+            i += 1
+        return found
+
+    def _insert(self, item):
+        self.hooks.append(item)
+        idx = bisect.bisect_left(self._starts, item["address"])
+        self._starts.insert(idx, item["address"])
+        self._sorted.insert(idx, item)
+
+    def _remove(self, item):
+        self.hooks.remove(item)
+        idx = bisect.bisect_left(self._starts, item["address"])
+        while idx < len(self._sorted):
+            if self._sorted[idx] is item:
+                self._starts.pop(idx)
+                self._sorted.pop(idx)
+                break
+            idx += 1
 
     def write(self, handle, address, original, replacement):
         size = len(original)
         if not self.owner or not size or size != len(replacement) or not 0 < address < address+size <= 0x100000000:
             raise ValueError("Invalid owned native patch.")
-        overlaps = [item for item in self.hooks if address < item["address"]+item["size"] and item["address"] < address+size]
+        overlaps = self._overlaps(address, size)
         undo = None
         if overlaps:
             item = overlaps[0]
@@ -67,27 +98,88 @@ class HookLedger:
         item = undo or {"owner": self.owner, "address": address, "size": size,
                         "original": original.hex(), "replacement": replacement.hex()}
         if undo is None:
-            self.hooks.append(item)
+            self._insert(item)
         # Retain an uncertain range if a native write fails part-way through.
         item["state"] = "uncertain"
         self.writer(handle, address, original, replacement)
         if self.reader(handle, address, size) != replacement:
             raise ValueError(f"Hook readback failed at {address:#x} for {self.owner}.")
         if undo:
-            self.hooks.remove(undo)
+            self._remove(undo)
         else:
             item["state"] = "active"
+
+    def write_batch(self, handle, patches):
+        items = list(patches)
+        if not items:
+            return
+        if self.batch_writer is None or len(items) == 1:
+            for address, original, replacement in items:
+                self.write(handle, address, original, replacement)
+            return
+        # Validate ranges, cross-owner overlaps, and intra-batch overlaps before any write.
+        checked = []
+        for address, original, replacement in items:
+            size = len(original)
+            if not self.owner or not size or size != len(replacement) or not 0 < address < address+size <= 0x100000000:
+                raise ValueError("Invalid owned native patch.")
+            overlaps = self._overlaps(address, size)
+            if overlaps:
+                raise ValueError(f"Hook conflict at {address:#x}: {self.owner} overlaps {overlaps[0]['owner']}. No conflicting write performed.")
+            checked.append((address, address + size))
+        checked.sort()
+        for i in range(len(checked) - 1):
+            if checked[i][1] > checked[i + 1][0]:
+                raise ValueError(f"Hook conflict at {checked[i + 1][0]:#x}: {self.owner} overlaps {self.owner}. No conflicting write performed.")
+        records = []
+        for address, original, replacement in items:
+            rec = {"owner": self.owner, "address": address, "size": len(original),
+                   "original": original.hex(), "replacement": replacement.hex(), "state": "uncertain"}
+            self._insert(rec)
+            records.append((rec, address, replacement))
+        self.batch_writer(handle, items)
+        min_addr = min(address for _, address, _ in records)
+        max_end = max(address + len(replacement) for _, address, replacement in records)
+        if max_end - min_addr <= 16 * 1024 * 1024:
+            span = self.reader(handle, min_addr, max_end - min_addr)
+            for rec, address, replacement in records:
+                off = address - min_addr
+                if span[off:off + len(replacement)] != replacement:
+                    raise ValueError(f"Hook readback failed at {address:#x} for {self.owner}.")
+                rec["state"] = "active"
+        else:
+            for rec, address, replacement in records:
+                if self.reader(handle, address, len(replacement)) != replacement:
+                    raise ValueError(f"Hook readback failed at {address:#x} for {self.owner}.")
+                rec["state"] = "active"
 
 
 def verify_hooks(identity, hooks, reader=None):
     """No writable process handle, no repairs or reattachment."""
+    if not hooks:
+        return []
     rt.configure_api()
     handle = rt.K.OpenProcess(0x410, False, identity["pid"])
     if not handle:
         raise rt.win_error("Cannot inspect loaded hooks")
     try:
-        read = reader or rt.read
         mismatches = []
+        if reader is None and identity.get("base"):
+            # Read the live .text section once instead of N per-hook ReadProcessMemory syscalls.
+            text_base, text_blob = rt.text_section(handle, identity["base"])
+            text_end = text_base + len(text_blob)
+            for hook in hooks:
+                expected = bytes.fromhex(hook["replacement"])
+                addr = hook["address"]
+                if text_base <= addr and addr + len(expected) <= text_end:
+                    off = addr - text_base
+                    actual = text_blob[off:off + len(expected)]
+                else:
+                    actual = rt.read(handle, addr, len(expected))
+                if actual != expected:
+                    mismatches.append({"adapter": hook["owner"], "address": addr})
+            return mismatches
+        read = reader or rt.read
         for hook in hooks:
             expected = bytes.fromhex(hook["replacement"])
             if read(handle, hook["address"], len(expected)) != expected:
@@ -110,12 +202,23 @@ def run(selected, settings, pid, *, invoker=None, session_reader=None, verifier=
               "started_utc": dt.datetime.now(dt.timezone.utc).isoformat(), "session": None,
               "plan": ordered, "adapters": [], "hooks": [], "requires_restart": False, "elapsed_ms": 0,
               "scope": "Startup hook writes only; adapter-owned allocations and game simulation are not profiled."}
-    ledger = HookLedger(rt.write_code, rt.read)
+    ledger = HookLedger(rt.write_code, rt.read, getattr(rt, "write_code_batch", None))
     original_writer = rt.write_code
+    original_batch_writer = getattr(rt, "write_code_batch", None)
+    live_cheats = None
+    try:
+        import live_cheats as _lc
+        live_cheats = _lc
+    except ImportError:
+        pass
     try:
         report["session"] = session_reader(pid)
         write_report(report_path, report)
+        rt.set_text_cache(True)
+        if live_cheats is not None:
+            live_cheats.set_session_cache(True)
         rt.write_code = ledger.write
+        rt.write_code_batch = ledger.write_batch
         for step in ordered:
             ident = step["adapter"]
             item = {"adapter": ident, "state": "attaching", "settings": step["settings"]}
@@ -138,6 +241,10 @@ def run(selected, settings, pid, *, invoker=None, session_reader=None, verifier=
                 item["elapsed_ms"] = round((clock()-began)*1000, 3)
                 report["hooks"] = list(ledger.hooks)
                 write_report(report_path, report)
+        # Disable caches before final verification so verify_hooks reads directly from live process memory.
+        rt.set_text_cache(False)
+        if live_cheats is not None:
+            live_cheats.set_session_cache(False)
         if session_reader(pid) != report["session"]:
             raise ValueError("Game session ended before final hook verification.")
         mismatches = verifier(report["session"], ledger.hooks)
@@ -147,7 +254,12 @@ def run(selected, settings, pid, *, invoker=None, session_reader=None, verifier=
     except Exception as error:
         report.update(state="failed", error=str(error), requires_restart=True)
     finally:
+        rt.set_text_cache(False)
+        if live_cheats is not None:
+            live_cheats.set_session_cache(False)
         rt.write_code = original_writer
+        if original_batch_writer is not None:
+            rt.write_code_batch = original_batch_writer
         report["hooks"] = list(ledger.hooks)
         report["elapsed_ms"] = round((clock()-start)*1000, 3)
         write_report(report_path, report)

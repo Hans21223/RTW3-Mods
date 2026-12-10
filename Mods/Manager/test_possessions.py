@@ -1,12 +1,88 @@
 """campaign-qol's MapData.dat: the vanilla map plus complete neutral possessions on South America's Pacific coast."""
 from pathlib import Path
 import re
+import struct
 import unittest
 
 HERE = Path(__file__).resolve().parent
 PACKAGED = HERE.parent/"Library"/"campaign-qol"/"Files"/"Data"/"MapData.dat"
 BASELINE = HERE/"baseline"/"Data"/"MapData.dat"   # the loader's copy of the vanilla file, once installed
+DATA = HERE.parent.parent/"Data"
 ZERO = "00000E 00000N"
+
+
+def parse_lyr(path):
+    """Parse TGlobe4 binary .LYR polygon rings -> [(min_lon, max_lon, min_lat, max_lat, [(lon, lat), ...])]."""
+    raw = path.read_bytes()
+    idx = raw.find(b"TGeoDataObject")
+    count = struct.unpack_from("<I", raw, idx - 5)[0]
+    pos = idx + len(b"TGeoDataObject")
+    scale32 = 1.0 / (60.0 * 90000.0)
+    rings = []
+    for _ in range(count):
+        flags = struct.unpack_from("<H", raw, pos)[0]; pos += 2
+        if flags & 1: pos += 1 + raw[pos]
+        if flags & 2: pos += 4
+        if flags & 0x80: pos += 8
+        pos += 2
+        if flags & 0x20:
+            pos += (4 if (flags & 8) else 8) + ((2 if (flags & 8) else 4) if (flags & 4) else 0)
+            continue
+        sub = struct.unpack_from("<H", raw, pos)[0] if (flags & 0x400) else 1
+        if flags & 0x400: pos += 2
+        rf = flags
+        for s in range(sub):
+            npts = struct.unpack_from("<I" if (rf & 0x40) else "<H", raw, pos)[0]
+            pos += 4 if (rf & 0x40) else 2
+            is_short, has_z, is_delta = bool(rf & 8), bool(rf & 4), bool(rf & 0x10)
+            if is_short:
+                x, y = struct.unpack_from("<hh", raw, pos); pos += 4
+                if has_z: pos += 2
+                ring = [(x / 60.0, y / 60.0)]
+            else:
+                x, y = struct.unpack_from("<ii", raw, pos); pos += 8
+                if has_z: pos += 4
+                ring = [(x * scale32, y * scale32)]
+            for _ in range(npts - 1):
+                if is_delta:
+                    if is_short:
+                        dx = struct.unpack_from("<b", raw, pos)[0]
+                        if dx == 127: pos += 1; x, y = struct.unpack_from("<hh", raw, pos); pos += 4
+                        else: dy = struct.unpack_from("<b", raw, pos+1)[0]; pos += 2; x += dx; y += dy
+                        ring.append((x / 60.0, y / 60.0))
+                    else:
+                        dx = struct.unpack_from("<h", raw, pos)[0]
+                        if dx == 32767: pos += 2; x, y = struct.unpack_from("<ii", raw, pos); pos += 8
+                        else: dy = struct.unpack_from("<h", raw, pos+2)[0]; pos += 4; x += dx; y += dy
+                        ring.append((x * scale32, y * scale32))
+                else:
+                    if is_short:
+                        x, y = struct.unpack_from("<hh", raw, pos); pos += 4
+                        if has_z: pos += 2
+                        ring.append((x / 60.0, y / 60.0))
+                    else:
+                        x, y = struct.unpack_from("<ii", raw, pos); pos += 8
+                        if has_z: pos += 4
+                        ring.append((x * scale32, y * scale32))
+            if len(ring) >= 3:
+                xs = [p[0] for p in ring]; ys = [p[1] for p in ring]
+                rings.append((min(xs), max(xs), min(ys), max(ys), ring))
+            if s < sub - 1:
+                rf = struct.unpack_from("<H", raw, pos)[0]; pos += 2
+    return rings
+
+
+def in_rings(lon, lat, rings):
+    for x0, x1, y0, y1, ring in rings:
+        if not (x0 <= lon <= x1 and y0 <= lat <= y1): continue
+        inside = False; n = len(ring); j = n - 1
+        for i in range(n):
+            xi, yi = ring[i]; xj, yj = ring[j]
+            if ((yi > lat) != (yj > lat)) and (lon < (xj - xi) * (lat - yi) / (yj - yi) + xi):
+                inside = not inside
+            j = i
+        if inside: return True
+    return False
 
 
 def lines(path):
@@ -96,6 +172,91 @@ class PossessionDataTests(unittest.TestCase):
             self.assertEqual(names, sorted(names, key=lambda n: n == "Error"), possession)
         ports = [p for k, p in v.items() if re.fullmatch(r"MapArea\d+Possession\d+BaseNames\d", k) and p != "Error"]
         self.assertEqual(sorted({p for p in ports if ports.count(p) > 1}), [])
+
+    def test_all_x_missions_have_valid_in_water_waypoints(self):
+        if not (DATA/"WorldRTW.LYR").is_file(): self.skipTest("LYR map files not present")
+        import sys
+        sys.path.insert(0, str(HERE.parent/"CampaignOverhaul"))
+        import map_ports
+        world = parse_lyr(DATA/"WorldRTW.LYR")
+        nogo = parse_lyr(DATA/"NoGo.LYR")
+        v = self.values
+        bad = []
+        checked = 0
+        for a in range(int(v["MapAreaCount"])):
+            for p in range(int(v[f"MapArea{a}PossessionCount"])):
+                px = f"MapArea{a}Possession{p}"
+                name = v[px+"Name"]
+                for wm in range(10):
+                    if v.get(f"{px}WM{wm}Title") != "X": continue
+                    wpt = v.get(f"{px}WM{wm}WaypointLL", ZERO)
+                    checked += 1
+                    if wpt == ZERO:
+                        bad.append((name, wm, "ZERO")); continue
+                    lon, lat = degrees(wpt)
+                    if in_rings(lon, lat, world): bad.append((name, wm, "LAND", wpt))
+                    if (name, wm) in map_ports.WAYPOINTS and in_rings(lon, lat, nogo):
+                        bad.append((name, wm, "NOGO", wpt))
+        self.assertGreater(checked, 150)
+        self.assertEqual(bad, [])
+
+    def test_mod_regions_geometry_netherlands_donbass_crete_and_last_year(self):
+        if not (DATA/"WorldRTW.LYR").is_file(): self.skipTest("LYR map files not present")
+        import sys
+        sys.path.insert(0, str(HERE.parent/"CampaignOverhaul"))
+        import map_ports
+        world = parse_lyr(DATA/"WorldRTW.LYR")
+        nogo = parse_lyr(DATA/"NoGo.LYR")
+        shallow = parse_lyr(DATA/"RTWShallow.LYR")
+        v = self.values
+        key = {n: k[:-4] for k, n in v.items() if re.fullmatch(r"MapArea\d+Possession\d+Name", k)}
+        mod_names = ("Chile", "Peru") + tuple(r[1] for r in map_ports.REGIONS)
+        for name in mod_names:
+            px = key[name]
+            self.assertGreaterEqual(int(v[px+"WM0LastYear"]), 2030, name)
+            self.assertLessEqual(int(v[px+"WM0StartpointRndDist0"]), 70, name)
+            self.assertLessEqual(int(v[px+"WM0StartpointRndDist1"]), 70, name)
+            for fld in ("WM0CenterPoint", "WM0StartPoints0", "WM0StartPoints1", "WM0WaypointLL"):
+                lon, lat = degrees(v[px+fld])
+                self.assertFalse(in_rings(lon, lat, world), (name, fld, v[px+fld]))
+                self.assertFalse(in_rings(lon, lat, nogo), (name, fld, v[px+fld]))
+            for s in range(6):
+                if v[f"{px}BaseSizes{s}"] == "0": continue
+                lon, lat = degrees(v[f"{px}BaseENP{s}"])
+                self.assertFalse(in_rings(lon, lat, world), (name, f"BaseENP{s}", v[f"{px}BaseENP{s}"]))
+                self.assertFalse(in_rings(lon, lat, nogo), (name, f"BaseENP{s}", v[f"{px}BaseENP{s}"]))
+        # Specific Netherlands, Donbass, Crete assertions
+        nl = key["The Netherlands"]
+        self.assertEqual(v[nl+"Value"], "8")
+        for s in range(3):
+            lon, lat = degrees(v[f"{nl}BaseENP{s}"])
+            self.assertFalse(in_rings(lon, lat, shallow), f"The Netherlands BaseENP{s} in RTWShallow")
+        crete = key["Crete"]
+        self.assertFalse(in_rings(*degrees(v[crete+"BaseLocs0"]), nogo), "Crete Heraklion BaseLoc0 in NoGo")
+
+    def test_year_maps_have_zero_duplicate_keys_and_1to1_sequential_alignment(self):
+        v = self.values
+        base_seq = [(a, p, v[f"MapArea{a}Possession{p}Name"])
+                    for a in range(int(v["MapAreaCount"]))
+                    for p in range(int(v[f"MapArea{a}PossessionCount"]))]
+        qol_dir = PACKAGED.parent
+        tl_dir = HERE.parent/"Library"/"timeline-2030"/"Files"/"Data"
+        files = [qol_dir/"MapData1890.dat", qol_dir/"MapData1920.dat"] + [
+            tl_dir/f"MapData{y}.dat" for y in (1947, 1960, 1980, 2000)]
+        for path in files:
+            text = path.read_text(encoding="utf-8-sig")
+            keys = [l.split("=", 1)[0] for l in text.splitlines() if "=" in l]
+            self.assertEqual(len(keys), len(set(keys)), f"Duplicate INI keys in {path.name}")
+            ym = dict(l.split("=", 1) for l in text.splitlines() if "=" in l)
+            self.assertEqual(ym["MapAreaCount"], v["MapAreaCount"], path.name)
+            seq = [(a, p, ym[f"MapArea{a}Possession{p}Name"])
+                   for a in range(int(ym["MapAreaCount"]))
+                   for p in range(int(ym[f"MapArea{a}PossessionCount"]))]
+            self.assertEqual(seq, base_seq, f"0x820518 sequential mismatch in {path.name}")
+        ym1920 = dict(l.split("=", 1) for l in (qol_dir/"MapData1920.dat").read_text(encoding="utf-8-sig").splitlines() if "=" in l)
+        by_name = {val: k[:-4] for k, val in ym1920.items() if re.fullmatch(r"MapArea\d+Possession\d+Name", k)}
+        self.assertEqual((ym1920[by_name["Northern Russia"]+"Owner"], ym1920[by_name["Northern Russia"]+"Value"]), ("Soviet Union", "200"))
+        self.assertEqual((ym1920[by_name["The Netherlands"]+"Owner"], ym1920[by_name["The Netherlands"]+"Value"]), ("Neutral", "8"))
 
 
 if __name__ == "__main__":

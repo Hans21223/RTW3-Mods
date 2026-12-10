@@ -10,31 +10,39 @@ It refuses to attach once a campaign or nation is loaded, and stays attached whi
 - **Nations.** Each nation's gun level per calibre (-2..2 developed, 9 not yet) moves past the native object to
   hold 2-40. Saves write `Guns2`-`Guns40`; older saves read 21-40 as 9.
 - **Research.** The first undeveloped calibre is researched as before. Above 20 in it also waits for
-  1943 + 3 per inch above 21, through the game's research-speed year scaling (40 in: 2000). The treaty limit
-  and the native 13-16 in gates still apply. Buying technology and the AI's largest-calibre choice reach 40.
-  Live Cheats' Research ALL maximizes 2-40 in. One gun improvement in four goes to a developed 21-40 in gun below
-  the best quality (the native picks stop at 17 in). Spies steal 2-40 in gun quality where theft is on (Campaign
+  1943 + 3 per inch above 21, through the game's research-speed year scaling (40 in: 2000), and uses a
+  monotonically rising research-point threshold `(cal + 2) * 30,000` (fixing both zero-cost 22-35 in unlocks
+  and out-of-bounds reads for 36-40 in). The treaty limit and the native 13-16 in gates still apply. Buying
+  technology and the AI's largest-calibre choice reach 40. Live Cheats' Research ALL maximizes 2-40 in. One
+  gun improvement in four goes to a developed 18-40 in gun at quality -3..0 (the native picks stop at 17 in,
+  and native code blocks Q+2 for 6 in and above). Spies steal 2-40 in gun quality where theft is on (Campaign
   Security turns it off).
-- **AI design.** AI battleships upsize their main guns one inch at a time past the native 16 in stop only while the
-  nation's monthly balance is positive and its cash holds two months of budget; spare tonnage, development, quality
-  and treaty checks stay native, and the AI calibre setter and battleship cap go to 40.
-- **Designer.** The main calibre box goes to 40. Gun and turret weight, cost and shell weight for 21-40 come from
-  `Data/OrdnanceTable40.dat` (same columns as `OrdnanceTable.dat`; the native loader warns about rows above 20,
-  so they live apart). Crew per gun, the overgunned and wing-position minimum displacements and the
-  low-ammunition note treat 21-40 in as bigger than 20 in instead of falling to their defaults. The ship type
-  rules (a battleship needs 3+ main turrets or 8+ main guns) count a gun above 20 in as (calibre/20)^3 guns, its
-  shell weight against a 20 in gun: one 39 in gun counts as 7, two as 14, so two big guns make a battleship.
+- **AI design.** AI battleships upsize their main guns past the native 16 in stop (accepting Q0 and jumping
+  skipped 17/19 in calibres) while the nation's monthly balance is positive and its cash holds two months of
+  budget; spare tonnage, development and treaty checks stay native. All AI calibre caps (design upsizing,
+  quality adjustment, rebuilds, setter, battleship cap) reach 40, and the 1948 AI battleship-to-carrier
+  cutoff is softened to 1965 for Big Guns trait nations.
+- **Designer.** The main calibre box and gunnery test calibre box (`seCal`) go to 40. Gun and turret weight,
+  cost and shell weight for 21-40 come from `Data/OrdnanceTable40.dat` (same columns as `OrdnanceTable.dat`;
+  the native loader warns about rows above 20, so they live apart). Crew per gun, the overgunned and
+  wing-position minimum displacements and the low-ammunition note treat 21-40 in as bigger than 20 in instead
+  of falling to their defaults. The ship type rules (a battleship needs 3+ main turrets or 8+ main guns) count
+  a gun above 20 in as (calibre/20)^3 guns, its shell weight against a 20 in gun: one 39 in gun counts as 7,
+  two as 14, so two big guns make a battleship.
 - **Battle.** The game uses calibres 30-33 as missile codes, and the railgun adapter's super-heavy missile hits
   as 40. Only shells fired by FireGuns use the extended tables above 20 in; missiles and bombs keep the native
-  20 in penetration clamp and code conversion, and the damage log names a big shell's real calibre.
+  20 in penetration clamp, damage formula and code conversion, and the damage log names a big shell's real
+  calibre. Fired shells above 20 in scale damage and the single-hit cap proportionally to shell mass (`cal/20`
+  on top of native `cal^2`, cap `40*cal`) and skip the Heavy SSM HEAT warhead (`1222`) bonus. `VerPen.dat`
+  rows 21-40 are strictly monotonic with range and cap `30p` at 32 so heavy shells retain plunging deck fire.
+  Live Cheats battle ammo refill accepts main calibres up to 40 in.
 - Other adapters' audits read these changes back as native code (`modern_research.normalize`), and the
   live-cheats research button finds the gun levels wherever they are.
 
 ## Not changed
 
 Dispersion problems exist for 8-20 in only. Secondary and tertiary calibres keep their
-native maximums. The HE penetration helper gives shells above 20 in the missile warhead bonus when a nation has
-it. Turret pictures, long campaigns and AI designs with 21-40 in guns are unverified in play.
+native maximums. Turret pictures, long campaigns and AI designs with 21-40 in guns are unverified in play.
 
 ## Tests
 

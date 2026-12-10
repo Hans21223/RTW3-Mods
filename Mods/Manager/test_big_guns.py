@@ -105,13 +105,20 @@ class GunTableTests(unittest.TestCase):
         table = guns.table(native_blocks(), DATA, factor=10, divisor=10.0)
         self.assertEqual(len(table), (guns.MAX_CALIBRE-1)*guns.BLOCK)
         forty = table[(40-2)*guns.BLOCK:(40-1)*guns.BLOCK]
-        self.assertEqual(struct.unpack_from("<i", forty, 0)[0], 50)          # VerPen header 50 * 10 / 10
+        self.assertEqual(struct.unpack_from("<i", forty, 0)[0], 32)          # flattened VerPen 30p header 32 * 10 / 10
         self.assertEqual(struct.unpack_from("<i", forty, 4)[0], 800)         # 1,000 yd: twice the 20 in value
         self.assertAlmostEqual(struct.unpack_from("<f", forty, 0xF4)[0], 0.3, places=5)
         self.assertEqual(struct.unpack_from("<i", forty, 0xFC)[0], 50)       # maximum range, thousand yards
-        native = guns.rows(Path(r"D:\Games\RTW3\Data")/"VerPen.dat") if Path(r"D:\Games\RTW3\Data\VerPen.dat").exists() else None
-        if native:   # the shipped files keep every native row
-            self.assertEqual({c: native[c] for c in range(2, 21)}, {c: guns.rows(DATA/"VerPen.dat")[c] for c in range(2, 21)})
+        verpen = guns.rows(DATA/"VerPen.dat")
+        for c in range(21, 41):
+            vals = verpen[c][3:33]
+            self.assertTrue(all(a >= b for a, b in zip(vals, vals[1:])), f"VerPen cal {c} non-monotonic")
+            self.assertTrue(26 <= verpen[c][2] <= 32, f"VerPen cal {c} 30p out of range: {verpen[c][2]}")
+        baseline = HERE/"baseline"/"Data"
+        for name in ("VerPen.dat", "HorPen.dat", "Gundata.dat"):
+            if (baseline/name).exists():
+                self.assertEqual({c: guns.rows(baseline/name)[c] for c in range(2, 21)},
+                                 {c: guns.rows(DATA/name)[c] for c in range(2, 21)}, name)
 
     def test_set_calibre_allows_forty_inches(self):
         for asked, stored in ((1, 2), (20, 20), (35, 35), (40, 40), (55, 40)):
@@ -284,8 +291,20 @@ class ReachTests(unittest.TestCase):
             self.assertEqual(run(vm, 0x947827, {0x947907}), 0x947907)
             self.assertEqual(vm.reg_read(UC_X86_REG_ESI), tons, calibre)
 
+    def test_research_cost_scales_monotonically_without_oob_reads(self):
+        for site, native_cont, skip_to in ((0x763EDF, 0x763EE4, 0x763EFC), (0x764234, 0x764239, 0x764251)):
+            for cal in (20, 21, 35, 36, 40):
+                vm = machine(patched(), ((guns.LARGEST_GUN, b"\xb8"+struct.pack("<i", cal)+b"\xc3"),))
+                vm.reg_write(UC_X86_REG_EAX, HEAP); vm.reg_write(UC_X86_REG_EBX, HEAP)
+                where = run(vm, site, {native_cont, skip_to})
+                if cal <= 20:
+                    self.assertEqual((where, vm.reg_read(UC_X86_REG_EAX)), (native_cont, cal), (hex(site), cal))
+                else:
+                    self.assertEqual((where, vm.reg_read(UC_X86_REG_EAX)),
+                                     (skip_to, (cal+2)*guns.RESEARCH_COST_STEP), (hex(site), cal))
+
     def test_gun_improvements_reach_developed_big_guns(self):
-        levels = [9, 9]+[0]*19+[9]*9+[-1]+[2]*11                                   # 30 in improvable, 31-41 at best
+        levels = [9, 9]+[0]*16+[1, 1, 1]+[9]*9+[-1]+[1]*11                        # 18-20 & 31-41 at Q+1 (blocked), only 30 improvable
         for roll, native, expected in ((b"\x31\xc0\xc3", 15, (0x79D249, 30)),        # the 1-in-4 roll: improve 30 in
                                        (b"\xb8\x01\x00\x00\x00\xc3", 15, (0x79D212, 15)),   # the native pick
                                        (b"\xb8\x01\x00\x00\x00\xc3", 5, (0x79D249, 5))):
@@ -296,25 +315,111 @@ class ReachTests(unittest.TestCase):
             where = run(vm, 0x79D20D, {0x79D249, 0x79D212})
             self.assertEqual((where, vm.reg_read(UC_X86_REG_EDI)), expected, (roll.hex(), native))
             self.assertEqual(vm.reg_read(UC_X86_REG_EBX), 77)                          # kept for the native code
-        vm = machine(patched(), ((guns.RANDOM, b"\x31\xc0\xc3"),))                       # nothing to improve
-        vm.mem_write(HEAP+guns.GUNS, struct.pack("<42i", *([9, 9]+[0]*19+[9]*10+[2]*11)))
+        # 18-20 in at quality 0 (improvable) ARE picked by the hook
+        levels18 = [9, 9]+[0]*16+[0, 9, 9]+[9]*21                                      # only 18 in at Q0
+        vm = machine(patched(), ((guns.RANDOM, b"\x31\xc0\xc3"),))
+        vm.mem_write(HEAP+guns.GUNS, struct.pack("<42i", *levels18))
+        vm.mem_write(0x1509000-4, struct.pack("<I", HEAP)); vm.reg_write(UC_X86_REG_EBP, 0x1509000)
+        vm.reg_write(UC_X86_REG_EDI, 15)
+        self.assertEqual((run(vm, 0x79D20D, {0x79D249, 0x79D212}), vm.reg_read(UC_X86_REG_EDI)), (0x79D249, 18))
+        # Q+1 guns (18-40 in) must NOT waste the 1-in-4 roll
+        vm = machine(patched(), ((guns.RANDOM, b"\x31\xc0\xc3"),))
+        vm.mem_write(HEAP+guns.GUNS, struct.pack("<42i", *([9, 9]+[0]*16+[1]*24)))
         vm.mem_write(0x1509000-4, struct.pack("<I", HEAP)); vm.reg_write(UC_X86_REG_EBP, 0x1509000); vm.reg_write(UC_X86_REG_EDI, 15)
         self.assertEqual(run(vm, 0x79D20D, {0x79D249, 0x79D212}), 0x79D212)
 
     def test_ai_upsizes_past_16_inches_only_when_it_can_afford_it(self):
-        design, go_on, stop = HEAP+0x2000, 0x77936E, 0x7794AB
-        for calibre, balance, funds, expected in ((12, -5, 0, go_on),               # below 16 in: native
-                                                  (16, 100, 20000, go_on),          # two months of 120,000 a year
-                                                  (20, 100, 19999, stop), (20, -5, 10**6, stop), (30, 1, 50000, go_on)):
+        design, native_path, plus1, plus2, stop = HEAP+0x2000, 0x77936E, 0x779389, 0x77938E, 0x7794AB
+        # Stub CanChangeCalibre (0x957E94): returns 1 if [esp+8] (delta) == wanted and [esp+4] (min_q) == 0; ret 8
+        def stub_can(wanted_delta):
+            # mov al, 0; cmp dword [esp+4], 0; jne done; cmp dword [esp+8], wanted; jne done; mov al, 1; done: ret 8
+            return (b"\x30\xc0\x83\x7c\x24\x04\x00\x75\x09\x83\x7c\x24\x08"
+                    + bytes([wanted_delta]) + b"\x75\x02\xb0\x01\xc2\x08\x00")
+        for calibre, balance, funds, wanted, expected in (
+                (12, -5, 0, 1, native_path),          # below 16 in: native
+                (16, 100, 20000, 1, plus1),            # 16 -> 17 (Q0 accepted)
+                (16, 100, 20000, 2, plus2),            # 16 -> 18 (jumps skipped 17 in!)
+                (18, 100, 20000, 2, plus2),            # 18 -> 20 (jumps skipped 19 in!)
+                (20, 100, 20000, 9, stop),             # neither +1 nor +2 developed
+                (20, 100, 19999, 1, stop),             # insufficient cash reserve
+                (20, -5, 10**6, 1, stop),              # negative balance
+                (30, 1, 50000, 1, plus1)):
             vm = machine(patched(), ((guns.MONTHLY_BALANCE, b"\xb8"+struct.pack("<i", balance)+b"\xc3"),
-                                     (guns.MODIFIED_BUDGET, b"\xb8"+struct.pack("<i", 120000)+b"\xc3")))
+                                     (guns.MODIFIED_BUDGET, b"\xb8"+struct.pack("<i", 120000)+b"\xc3"),
+                                     (guns.CAN_CHANGE_CAL, stub_can(wanted))))
             vm.mem_write(design+0x6D, struct.pack("<i", calibre)); vm.mem_write(HEAP+guns.FUNDS, struct.pack("<i", funds))
             vm.mem_write(0x1509000-0xC, struct.pack("<I", HEAP)); vm.reg_write(UC_X86_REG_EBP, 0x1509000)
             vm.reg_write(UC_X86_REG_EBX, design)
-            self.assertEqual(run(vm, 0x779364, {go_on, stop}), expected, (calibre, balance, funds))
+            where = run(vm, 0x779364, {native_path, plus1, plus2, stop})
+            self.assertEqual(where, expected, (calibre, balance, funds, wanted))
             self.assertEqual(vm.reg_read(UC_X86_REG_EBX), design)
-        self.assertEqual(struct.unpack_from("<i", patched(), 0x957E75+1-BASE)[0], 40)   # AI battleship cap
-        self.assertEqual(patched()[0x957CFA+2-BASE], 40)                                  # AI calibre setter range
+            if where == plus2:
+                pushed = struct.unpack("<i", vm.mem_read(vm.reg_read(UC_X86_REG_ESP), 4))[0]
+                self.assertEqual(pushed, calibre+2)
+        blob = patched()
+        self.assertEqual(struct.unpack_from("<i", blob, 0x957E75+1-BASE)[0], 40)   # AI battleship cap
+        self.assertEqual(blob[0x957CFA+2-BASE], 40)                                # AI calibre setter range
+        self.assertEqual(blob[0x779620+3-BASE], 40)                                # AddStuffToAIDesign 2nd cap
+        self.assertEqual(blob[0x956768+3-BASE], 40)                                # AI gun-quality adjustment cap
+        self.assertEqual(blob[0x94C1B8+3-BASE], 40)                                # AIAdjustExistingShip BB cap
+
+    def test_ai_bb_cutoff_softened_for_big_guns_trait(self):
+        keep_bb, cv_check = 0x77D15F, 0x77D13D
+        for year, trait, expected in ((1948, 0, keep_bb), (1949, 0, cv_check), (1949, 1, cv_check),
+                                      (1949, 2, keep_bb), (1965, 2, keep_bb), (1966, 2, cv_check)):
+            vm = machine(patched())
+            vm.mem_write(HEAP, struct.pack("<i", year))
+            vm.mem_write(HEAP+0x100, struct.pack("<I", HEAP+0x200))
+            vm.mem_write(HEAP+0x200+guns.BIG_GUNS_TRAIT, bytes([trait]))
+            vm.reg_write(UC_X86_REG_EAX, HEAP); vm.reg_write(UC_X86_REG_ESI, HEAP+0x100)
+            self.assertEqual(run(vm, 0x77D135, {keep_bb, cv_check}), expected, (year, trait))
+
+    def test_shell_damage_scales_with_shell_mass_and_cap_for_guns_only(self):
+        for cal, caller, roll, exp_dmg, exp_cap in (
+                (20, guns.FIREGUNS_RET, 200, 400, 800),
+                (30, guns.FIREGUNS_RET, 200, 600, 1200),
+                (40, guns.FIREGUNS_RET, 200, 800, 1600),
+                (40, guns.SINK_DAMAGE_RET, 200, 800, 1600),
+                (31, MISSILE, 200, 400, 800),
+                (40, MISSILE, 200, 400, 800)):
+            vm = machine(patched())
+            if caller == guns.SINK_DAMAGE_RET:
+                vm.mem_write(0x1509000, struct.pack("<II", 0, caller))
+            else:
+                vm.mem_write(0x1509000, struct.pack("<II", 0x1509100, 0x8F8051))
+                vm.mem_write(0x1509100, struct.pack("<II", 0, caller))
+            vm.reg_write(UC_X86_REG_EBP, 0x1509000); vm.reg_write(UC_X86_REG_EDI, cal); vm.reg_write(UC_X86_REG_EAX, roll)
+            self.assertEqual(run(vm, 0x91E752, {0x91E757}), 0x91E757)
+            dmg = struct.unpack("<i", vm.mem_read(0x1509000-4, 4))[0]
+            cap = struct.unpack("<i", vm.mem_read(0x1509000-8, 4))[0]
+            self.assertEqual((dmg, cap), (exp_dmg, exp_cap), (cal, hex(caller)))
+            # Test shell_cap hook at 0x91EA4D right below and above exp_cap
+            for test_dmg, expected in ((exp_cap, 0x91EAC4), (exp_cap+1, 0x91EA56)):
+                vm.mem_write(0x1509000-4, struct.pack("<i", test_dmg))
+                self.assertEqual(run(vm, 0x91EA4D, {0x91EA56, 0x91EAC4}), expected, (cal, test_dmg))
+
+    def test_he_pen_guard_blocks_missile_heat_on_big_guns(self):
+        heat, skip = 0x91D57B, 0x91D597
+        for cal, caller, expected in ((20, MISSILE, skip), (30, guns.FIREGUNS_RET, skip),
+                                      (40, guns.SINK_PEN_RET, skip), (31, MISSILE, heat), (40, MISSILE, heat)):
+            vm = machine(patched())
+            if caller == guns.SINK_PEN_RET:
+                vm.mem_write(0x1509000, struct.pack("<II", 0, caller))
+            else:
+                vm.mem_write(0x1509000, struct.pack("<II", 0x1509100, 0x8F84C2))
+                vm.mem_write(0x1509100, struct.pack("<II", 0, caller))
+            vm.reg_write(UC_X86_REG_EBP, 0x1509000); vm.reg_write(UC_X86_REG_ESI, cal)
+            self.assertEqual(run(vm, 0x91D576, {heat, skip}), expected, (cal, hex(caller)))
+
+    def test_pen_dialog_raises_secal_max_value(self):
+        vm = machine(patched())
+        form, spin = HEAP+0x100, HEAP+0x1000
+        vm.mem_write(form+guns.SINK_SECAL, struct.pack("<I", spin))
+        vm.mem_write(spin, struct.pack("<I", guns.SPIN_VMT))
+        vm.mem_write(spin+guns.SPIN_MAX, struct.pack("<i", 20))
+        vm.reg_write(UC_X86_REG_EAX, form)
+        self.assertEqual(run(vm, 0x623040, {0x623045}), 0x623045)
+        self.assertEqual(struct.unpack("<i", vm.mem_read(spin+guns.SPIN_MAX, 4))[0], guns.MAX_CALIBRE)
 
     def test_ship_type_rules_count_big_guns_by_firepower(self):
         blob, design = patched(), HEAP+0x2000

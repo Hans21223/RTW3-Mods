@@ -110,91 +110,45 @@ extended monotonic growth, outline rebuilding, drawing order, menu behavior,
 register/stack preservation and relocated builds. Actual in-game visual testing
 remains separate; no campaign is loaded, advanced or saved by these checks.
 
-| Ship class | New displacement allowance |
-| --- | ---: |
-| DD | 16,000 tons (Zumwalt is about 15,900 tons full load), still requiring the native highest DD hull technology for the largest sizes |
-| CL, including protected cruisers | 25,000 tons (the CG(X) cruiser studies); old 8,000/10,000/12,000-ton class ceilings lifted |
-| CA | 35,000 tons (Alaska: 29,800 tons standard, 34,300 full load); the design report's CA ceiling is raised from the native 26,000 tons to this, not removed. A ship you select as CA stays a CA with main guns up to 12 inches and a belt up to 10 inches (Alaska: 12-inch guns, 9-inch belt); natively, 11-inch guns, an 8-inch belt or 20,000+ tons turned it into a BC or BB |
-| KE | 8,000 tons (Type 26 frigate class); no torpedoes before 1950, then torpedoes allowed (ASW tubes on modern corvettes and frigates) |
-| AV | No designer ceiling (native 14,000 tons) |
-| CVL | 45,000 tons (America-class LHA) and up to 80 aircraft |
-| Gun mounts on every type | Centreline and superimposed (B, X, V) mounts and double, triple or quadruple turrets on any type, KE included (hybrid carriers such as Ise or Kiev); the turret research still applies |
-| DD and KE dual purpose main guns | Any calibre (native 5 inches; Zumwalt carries 155 mm); the dual purpose research is still needed |
-| CV | 150,000 tons in the designer; carrier inventions still required |
-| BB, BC, CA and overall input/calculation ceiling | 200,000 tons, subject to their remaining native rules |
+| Ship class | Era- and tech-progressive displacement allowance |
+| --- | --- |
+| DD | Native research gates through 3,800t (`CheckDDSize` fallthrough fixed so >3,500t strictly requires 1960 tech `0x343`), then 5,000t (1960+), 8,000t (1970+), 10,500t (1985+), up to `dd_tons` (default 16,000t, 2005+); enforces cal <= 6", belt == 0", no flight deck. 6" DP main guns unlock on modern DDs from 1960 with tech `0x343`. |
+| CL | Native protected CL (11,000t), <1928 (8,000t), 1928–1939 (10,000t), 1940–1944 (12,000t); then 15,000t (1945+, Worcester), 18,000t (1956+ with missile cruiser tech), up to `cl_tons` (default 25,000t, 1980+); enforces cal <= 6", belt <= 4", no flight deck. |
+| CA | Native 26,000t, <11" guns, <8" belt until 1938; from 1938+ large-cruiser allowance up to `ca_tons` (default 35,000t, Alaska/B-65) with guns <= 12", belt <= 10", and no flight deck. |
+| KE | 2,500t (<1950), 3,500t (1950+), 4,500t (1970+) up to `ke_tons`; torpedoes allowed from 1950 (ASW tubes); enforces cal <= 6", belt <= 1", no flight deck. (With `frigate-test`, FF scales 2,500t -> 4,500t 1955+ -> 6,500t 1975+ -> 8,500t 2000+ with the same escort bounds.) |
+| AV & AMC | Native caps restored (AV 14,000t; AMC 21 kt pre-1925, 25 kt post-1925, 26,000t). |
+| CVL | Native 16,000t / 34 aircraft until `Large aircraft carrier` (`0x711`), then 20,000t / 55 a/c (1942+, Saipan), 30,000t / 65 a/c (1958+ with `Helipad` `0x721`), up to `cvl_tons` / `cvl_aircraft` (default 45,000t / 80 a/c, 1975+ LHA), always capped by the nation's designer CV max. Native CV/CVL minimums restored. |
+| CV | 100% native `GetMaxCarrierDisplacement` until `Supercarriers` (`0xdf`, 1950), then +20,000t plus +10,000t per modern Area 18 carrier tech (`1840..1844`) up to `cv_tons` (default 150,000t), still bounded by dock size. |
+| BB, BC & overall | 200,000t machinery/input ceiling, subject to dock size, treaties, TPS, and native design rules. |
 
-These are generous **mod allowances**, not claims that every historical ship
-class had exactly these limits. No new restrictive CA/BB/BC cap is introduced.
-The designer respects your explicitly selected class in the expanded range;
-the AI's automatic class-suggestion calls are unchanged.
+These are era- and technology-gated **mod allowances**. The designer respects your
+explicitly selected class only when it satisfies its era ceiling and class-identity
+bounds (calibre, belt armour, and flight deck); the AI's automatic class-suggestion
+calls are unchanged.
 
-Dock size, treaties, carrier inventions, gun availability, the class
-definitions (minimum speed and armament, armour classification) and component
-weights remain enforced. A larger displacement does not guarantee an exact
-replica will satisfy every other rule. Use the cheat menu to enlarge the dock if
-needed; this mod does not silently grant a larger shipyard.
+## Design rules and opt-in `free_rules`
 
-## Freed design rules
+As of version 0.7.0, **all native TPS checks, tech/year gates, armour physics,
+turret/launcher balance, displacement-scaled weapon/equipment limits, catapult
+counts, AV/AMC limits, and CV/CVL minimums are enforced by default**:
 
-Rules that only forbid a combination for a ship type or size no longer make a
-design illegal; weight, cost, stability, topside load and the design report's
-notes already price those choices. The design report no longer lists them:
+- TPS: pre-1932 narrow-hull limits (>21 kt with TPS > 1 and >23 kt with TPS > 0
+  for triple/quad A/Y turrets until `Improved hull design` `0x278`) and ship-type
+  TPS restrictions remain enforced.
+- Tech/year gates: `Secondary director for CL` (`0x147`), `Missile corvettes`
+  (`0x27f`, KE > 24 kt), `Improved double gun mounts` (`0x206`, protected cruiser
+  A/Y doubles), pre-1943 CV 8x8"/8x6" gun-board rules, and pre-1925 AMC 21 kt
+  limits remain enforced.
+- Justified modern exceptions always active: dual-purpose triple/quad mounts use
+  twin DP research (`dp_mount_clamp`), KE/FF may carry torpedoes from 1950, modern
+  DDs may mount 6" DP main guns from 1960 with 3,800t DD tech (`0x343`), and
+  carriers with heavy SAMs are handled by `vls-cells`.
+- **Sandbox opt-in (`free_rules: 1`)**: players who still want the legacy
+  unrestricted sandbox rule-freeing can enable `"free_rules": 1` in the
+  `large-hulls` runtime settings (disabled by default: `0`).
 
-- carriers: CV and CVL minimum aircraft, speed and size errors, the CVL 34
-  aircraft and 16,000-ton errors, aluminium superstructure, the protected cruiser
-  armour scheme, and the AV 14,000-ton ceiling (heavy SAMs on carriers are freed
-  by VLS Cells, which owns that code);
-- type limits: unit machinery and TPS on AMC and KE, KE above 24 knots, armoured
-  destroyers, AMC speed, size and dual purpose main guns,
-  catapults on DD and KE, dual purpose main guns of any calibre on DD and KE,
-  secondary directors below CA, triple secondary turrets outside BB and BC (the
-  triple-turret research still applies to every type), and the armour deck that
-  BB, BC and CA had to carry;
-- ASW and mines: depth charge, depth charge thrower, ASW mortar and minesweeping
-  gear on any type and size, mines on any type and over the displacement
-  allowance;
-- armament and armour: narrow-hull limits on fast ships with triple or quadruple
-  end turrets, secondary and tertiary gun totals for displacement, the pre-1943
-  design board's 8 x 8-inch and 8 x 6-inch demand, all-or-nothing and protected
-  cruiser belt combinations, the cross-deck fire secondary limit, long range with
-  low freeboard or cramped quarters, colonial service limits, heavy and medium SAM
-  minimum displacement, unarmoured ships above 6-inch guns, the 10 heavy and 12
-  medium-or-heavy turret limits, and the turret rules for protected cruisers,
-  wing positions and CL double turrets over 6 inches;
-- turrets and mounts, as each turret is placed and in the report: centreline and
-  superimposed mounts by type, single turrets only on AMC and KE, no triple or
-  quadruple mounts on AMC, DD and KE, no triple DD or quadruple CL turrets, the
-  protected cruiser 2-centreline-turret limit, casemates below 1,200 tons or over
-  10 inches, double wing turrets on hulls under 10,000 or 15,000 tons, single
-  turrets in positions 1-4 under 14,000 tons, twin 5-inch DP below 1,800 tons;
-  dual purpose triple and quadruple mounts now need the twin DP research for
-  their calibre instead of being refused (the AI's own designs keep the native
-  DP test);
-- armour: belt ends or upper belt thicker than the belt, deck ends thicker than
-  the deck, a deck thicker than the belt, armoured guns without a belt;
-- balance: unbalanced (asymmetric) turrets, torpedo mounts, launchers and
-  catapults;
-- catapults: any type may carry them in any number (natively none on DD and KE,
-  one on CLs under 8,000 tons, two on most types, four on angled-deck carriers);
-  the catapult research still applies, and carriers still need Angled flight deck
-  research for more than two flight deck catapults;
-- unused displacement above 5%.
-
-Still errors: research and inventions (including gun calibres and qualities,
-fire control, catapults, turret types, centreline turret counts, wing turrets
-and SAM/SSM launchers), treaties, dock size,
-oil access, names, builders, displacement steps, impossible speed for the
-displacement, negative cost, serious overweight, dangerously top heavy,
-secondary and tertiary guns larger than the battery above them, tertiary guns
-over 6 inches, 20 main guns and 16 gun mounts, three missile types, the flight
-deck, hangar, catapult and helipad combinations (only CV and CVL may have a
-flight deck), half-inch armour, extra deck armour without a deck, A/B with 1-2
-and X/Y with 3-4 turret positions, submerged and side torpedo tube counts, refit
-rules, and the class definitions that decide a design's type. Only the
-designer's own checks change; the AI designs ships with the native rules.
-Tests check every freed block against the retained native code
-(`test_design_rules.py`): each patch skips only its own error, behind the jump
-the game itself takes when the rule is met.
+Tests verify both default enforcement (`test_design_rules.py`, `test_hull_progression.py`)
+and every era/tech/class boundary against the retained native code.
 
 BB and BC hulls with a flight deck and aircraft act as **BBV hybrids** (air
 operations as a carrier, battleship tactics); see "BBV hybrids" in

@@ -241,13 +241,16 @@ def memory_thunk(address, state, info):
     c.emit(bytes.fromhex("894c24188b400489442410c744240400000000c7442408ffffff7fc744240cffffff7f"))
     c.emit(b"\xa1");c.u32(info["minute_slot"]);c.emit(bytes.fromhex("8b0089442414"))
     c.mark("loop");c.emit(bytes.fromhex("8b4424108b3085f6"));c.branch(b"\x0f\x84","next")
+    # RTW3 prepends new sighting reports at index 0 (TList.Insert(0, item) at 0x898c6b),
+    # so Reports[0..count-1] is newest-first. Once age exceeds contact_memory_minutes,
+    # the entire remaining tail is older and can be skipped in O(recent).
+    c.emit(bytes.fromhex("8b4424142b4678"));c.branch(b"\x0f\x88","next")
+    c.emit(b"\x3d");c.u32(info["settings"]["contact_memory_minutes"]);c.branch(b"\x0f\x87","done_scan")
     # +7c is the report RECIPIENT side, not the reported ship's side. The
     # native air selector asks for the opposite side then excludes that side's
     # reports. Select our own reports directly; never use the opponent's intel.
-    c.emit(bytes.fromhex("8b467c3b85550a0000"));c.branch(b"\x0f\x85","next")
-    c.emit(bytes.fromhex("83f801"));c.branch(b"\x0f\x87","next")
-    c.emit(bytes.fromhex("8b4424142b4678"));c.branch(b"\x0f\x88","next")
-    c.emit(b"\x3d");c.u32(info["settings"]["contact_memory_minutes"]);c.branch(b"\x0f\x87","next")
+    c.emit(bytes.fromhex("8b567c3b95550a0000"));c.branch(b"\x0f\x85","next")
+    c.emit(bytes.fromhex("83fa01"));c.branch(b"\x0f\x87","next")
     c.emit(bytes.fromhex("3b442408"));c.branch(b"\x0f\x87","next")
     c.emit(bytes.fromhex("8944241c"))
     # Require an actual surface-ship composition report, not a submarine or
@@ -262,7 +265,7 @@ def memory_thunk(address, state, info):
     c.emit(bytes.fromhex("3b44240c"));c.branch(b"\x0f\x83","next")
     c.mark("choose");c.emit(bytes.fromhex("89742404895424088944240c"))
     c.mark("next");c.emit(bytes.fromhex("8344241004ff4c2418"));c.branch(b"\x0f\x85","loop")
-    c.emit(bytes.fromhex("8b74240485f6"));c.branch(b"\x0f\x84","native")
+    c.mark("done_scan");c.emit(bytes.fromhex("8b74240485f6"));c.branch(b"\x0f\x84","native")
     c.emit(bytes.fromhex("8d56548bc5"));c.branch(b"\xe8",info["bearing"]);c.emit(b"\x89\x04\x24")
     c.emit(bytes.fromhex("8d0424508bc5badc050000b9a0000000"));c.branch(b"\xe8",info["clear_course"])
     c.emit(b"\x84\xc0");c.branch(b"\x0f\x84","native")

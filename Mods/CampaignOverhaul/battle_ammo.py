@@ -158,7 +158,7 @@ def plan(saved, handle, before):
         guard(ship); guard(ship+0x10); guard(ship+0x18)  # Object/class identity guards.
         changed = False
         rpg, calibre = guard(ship+0x8b), guard(ship+0x6d)
-        if not 0 <= rpg <= 10000 or not 0 <= calibre <= 20:
+        if not 0 <= rpg <= 10000 or not 0 <= calibre <= 40:
             raise ValueError("Unsupported main magazine capacity. No ammo changed.")
         for turret in members(ship+0x9a, 128):
             if read(turret+0x24, 1):

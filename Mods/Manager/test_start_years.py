@@ -262,6 +262,7 @@ class SuperstateTests(DataTests):
             (files/"Data").mkdir(parents=True)
             qol = Path(folder)/"Library"/"campaign-qol"/"Files"/"Data"; qol.mkdir(parents=True)
             shutil.copy(HERE.parent/"Library"/"campaign-qol"/"Files"/"Data"/"MapData.dat", qol/"MapData.dat")
+            shutil.copy(HERE.parent/"Library"/"campaign-qol"/"Files"/"Data"/"MapData1920.dat", qol/"MapData1920.dat")
             for name in write(self.GAME.parent, files):
                 self.assertEqual((files/"Data"/name).read_bytes(), (self.PACKAGE/name).read_bytes(), name)
 

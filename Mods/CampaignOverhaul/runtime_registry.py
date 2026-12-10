@@ -32,8 +32,8 @@ _ADAPTERS = (
     Adapter("week-display", "week_display"),
     Adapter("large-hulls", "large_hulls", "kwargs", {
         "max_tons": (90000, 280000), "dd_tons": (3800, 280000), "cl_tons": (14000, 280000),
-        "ke_tons": (2500, 280000), "cvl_tons": (16000, 280000),
-        "cv_tons": (16000, 280000), "cvl_aircraft": (34, 127)}),
+        "ca_tons": (26000, 280000), "ke_tons": (2500, 280000), "cvl_tons": (16000, 280000),
+        "cv_tons": (16000, 280000), "cvl_aircraft": (34, 127), "free_rules": (0, 1)}),
     Adapter("ship-visual-layers", "ship_visual_layers", "pid", after=("large-hulls",),
             requires=("large-hulls",)),
     Adapter("legacy-fleet", "legacy_fleet"),
@@ -41,9 +41,11 @@ _ADAPTERS = (
     Adapter("campaign-security", "campaign_security", requires=("live-cheats",)),
     Adapter("campaign-qol", "campaign_qol", "settings", {
         "max_active_ships": (50, 10000), "max_building_ships": (1, 1000), "min_procurement_days": (1, 90),
-        "invade_possessions": (0, 1), "build_programme_min_percent": (0, 100)},
+        "invade_possessions": (0, 1), "allow_semi_home_invasions": (0, 1),
+        "build_programme_min_percent": (0, 100)},
         after=("campaign-security",)),
     Adapter("historical-decolonization", "decolonization", after=("campaign-qol",)),
+    Adapter("event-readouts", "event_readouts", after=("campaign-qol",)),
     Adapter("battle-ai", "battle_ai", "settings", {
         "contact_memory_minutes": (1, 60), "memory_radius_yards": (5000, 100000),
         "capital_max_advance_yards": (2000, 20000), "capital_gun_range_percent": (50, 90),
@@ -75,9 +77,10 @@ _ADAPTERS = (
     # The frigate type reroutes 1,600 native reads; attaching last lets it skip the reads others already hook.
     Adapter("frigate-type", "frigate_type", requires=("modern-research",), after=(
         "calendar-days", "torpedo-initiative", "fair-ai", "detection-only-evasion", "week-display", "large-hulls",
-        "legacy-fleet", "timeline-2030", "campaign-security", "campaign-qol", "battle-ai", "research-traits",
-        "research-budget", "aircraft-improvements", "modern-research", "live-cheats", "in-game-submarines",
-        "vls-cells", "big-guns", "super-superfiring-turret")),
+        "ship-visual-layers", "legacy-fleet", "timeline-2030", "campaign-security", "campaign-qol",
+        "historical-decolonization", "event-readouts", "battle-ai", "research-traits",
+        "research-budget", "aircraft-improvements", "modern-research", "nuclear-armageddon",
+        "live-cheats", "in-game-submarines", "vls-cells", "big-guns", "super-superfiring-turret")),
 )
 REGISTRY = {adapter.id: adapter for adapter in _ADAPTERS}
 SCHEMAS = {ident: adapter.bounds for ident, adapter in REGISTRY.items()}

@@ -33,9 +33,12 @@ SITES_FILE = Path(__file__).with_name("frigate_type_sites.json")
 BASE = 0x301000                       # text base of the reference code the sites were found in
 FF, KE, DD, TYPE = 15, 10, 9, 0x9D3
 ITEM, TEXT = "FF - Frigate", "FF"
-KE_SIZE, FF_SIZE = (200, 8000), (1500, 12000)   # tons: a corvette, a frigate (room for destroyer-sized designs)
-SIZE_TEXT = ("A KE (corvette) must be between {} and {} tons and, before 1950, have no torpedoes.",
-             "An FF (frigate) must be between {} and {} tons and, before 1950, have no torpedoes.")
+KE_SIZE, FF_SIZE = (200, 4500), (1500, 8500)   # late-era bounds; era tiers scale up to these
+KE_TIERS = ((1970, 4500), (1950, 3500), (0, 2500))
+FF_TIERS = ((2000, 8500), (1975, 6500), (1955, 4500), (0, 2500))
+ESCORT_MAX_CALIBRE, ESCORT_MAX_BELT = 6, 2     # <= 6" main guns, <= 1" belt (half-inches), no flight deck
+SIZE_TEXT = ("A KE (corvette) must be between {} and {} tons (by era: 2500t / 3500t 1950+ / 4500t 1970+) and, before 1950, have no torpedoes.",
+             "An FF (frigate) must be between {} and {} tons (by era: 2500t / 4500t 1955+ / 6500t 1975+ / 8500t 2000+) and, before 1950, have no torpedoes.")
 # Reads that keep the real type number (see the docstring), reference addresses.
 IDENTITY = {
     0x69F4E2: "ship window caption", 0x75CDDB: "list text", 0x94C865: "list text",
@@ -109,7 +112,8 @@ def discover(blob, base, owned=()):
     """Live text (other adapters' hooks in place) -> the sites to reroute and the native addresses, live.
     owned: (address, size) ranges other adapters hold; a read inside one is skipped."""
     delta = base-BASE
-    at = lambda address: blob[address-base:]
+    mv = memoryview(blob)
+    at = lambda address: mv[address-base:]
     n = {key: value+delta for key, value in NATIVE.items()}
     if at(n["type_text"]+0x1B)[:8].hex() != TYPE_TEXT or at(n["type_text"]+0x27)[:3] != b"\xff\x24\x85":
         raise ValueError("Frigate type refuses changed native code: the type text routine.")
@@ -125,6 +129,7 @@ def discover(blob, base, owned=()):
     for site in n["open"]:
         if at(site-5)[:1] != b"\xa1" or at(site)[:6].hex() != YEAR_TEST or at(site+6)[:1] != b"\x7f" or at(site+8)[:12] != items:
             raise ValueError("Frigate type refuses changed native code: the designer's Ship type list.")
+    n["year"] = struct.unpack_from("<I", at(n["open"][0]-4))[0]
     if at(n["ke_rule"])[:13].hex() != KE_RULE or at(n["suggest"])[:5].hex() != SUGGEST or at(n["class_error"])[:1] != b"\xe8":
         raise ValueError("Frigate type refuses changed native code: the designer's KE class rule.")
     if (at(n["auto"])[:5].hex() != AUTO_TYPE or at(n["auto"]+5)[:1] != b"\x77" or at(n["auto_done"])[:6].hex() != AUTO_DESIGN
@@ -149,9 +154,10 @@ def build(allocation, info):
     from hull_rules import patch
     n = info["native"]
     at = dict(case=allocation, add=allocation+0x40, open=allocation+0x80, text=allocation+0x100, item=allocation+0x140,
-              added=allocation+0x180, size=allocation+0x1C0, suggest=allocation+0x280, ke_text=allocation+0x300,
-              ff_text=allocation+0x400, auto=allocation+0x500, auto_done=allocation+0x540, auto_flag=allocation+0x580,
+              added=allocation+0x180, auto=allocation+0x500, auto_done=allocation+0x540, auto_flag=allocation+0x580,
+              ke_text=allocation+0x600, ff_text=allocation+0x800, size=allocation+0xA00, suggest=allocation+0xC00,
               thunks=allocation+0x1000)
+    year_ptr = n.get("year", 0x9F7328 + info["delta"])
     image = bytearray(at["thunks"]-allocation)
     put = lambda address, body: image.__setitem__(slice(address-allocation, address-allocation+len(body)), body)
     put(at["text"], literal(TEXT)); put(at["item"], literal(ITEM))
@@ -171,12 +177,21 @@ def build(allocation, info):
         put(at["open"]+0x20*index, c.finish())
         plans.append(patch("Frigate type: Ship type list item", site, bytes.fromhex(YEAR_TEST),
                            b"\xe9"+struct.pack("<i", at["open"]+0x20*index-site-5)+b"\x90"))
-    # The KE class rule (EDI tons, ESI design): each type its size, then the torpedo test, each its message.
-    c = Code(at["size"]); c.emit(b"\x0f\xb6\x86"); c.u32(TYPE)
-    for kind, (low, high) in ((FF, FF_SIZE), (KE, KE_SIZE)):
+    # The KE class rule (EDI tons, ESI design): era-progressive size per type, then the torpedo test, each its message.
+    c = Code(at["size"])
+    c.emit(b"\xa1"); c.u32(year_ptr); c.emit(b"\x8b\x10")                     # edx = campaign year
+    c.emit(b"\x0f\xb6\x86"); c.u32(TYPE)
+    for kind, low, tiers in ((FF, FF_SIZE[0], FF_TIERS), (KE, KE_SIZE[0], KE_TIERS)):
         if kind == FF: c.emit(b"\x83\xf8"+bytes([FF])); c.branch(b"\x0f\x85", "ke")
         else: c.mark("ke")
-        c.emit(b"\x81\xff"); c.u32(high); c.branch(b"\x0f\x8f", f"error{kind}")
+        for yr, cap in tiers:
+            if yr:
+                c.emit(b"\x81\xfa"); c.u32(yr); c.branch(b"\x0f\x8c", f"below_{kind}_{yr}")
+            c.emit(b"\xb8"); c.u32(cap); c.branch(b"\xe9", f"chk_{kind}")
+            if yr:
+                c.mark(f"below_{kind}_{yr}")
+        c.mark(f"chk_{kind}")
+        c.emit(b"\x3b\xf8"); c.branch(b"\x0f\x8f", f"error{kind}")            # tons > era_cap
         c.emit(b"\x81\xff"); c.u32(low); c.branch(b"\x0f\x8c", f"error{kind}")
         c.emit(b"\x8b\xc6"); c.branch(b"\xe8", n["torpedoes"]); c.emit(b"\x84\xc0"); c.branch(b"\x0f\x85", f"error{kind}")
         c.branch(b"\xe9", n["class_ok"])
@@ -185,15 +200,26 @@ def build(allocation, info):
     put(at["size"], c.finish())
     plans.append(patch("Frigate type: KE and FF sizes", n["ke_rule"], bytes.fromhex(KE_RULE[:20]),
                        b"\xe9"+struct.pack("<i", at["size"]-n["ke_rule"]-5)+b"\x90"*5))
-    # After SuggestShipType (EAX its type, ESI the design): a KE or FF of its own size stays what was chosen.
-    c = Code(at["suggest"]); c.emit(b"\x51\x52\x0f\xb6\x8e"); c.u32(TYPE); c.emit(b"\x8b\x56\x2c")
-    for kind, (low, high) in ((FF, FF_SIZE), (KE, KE_SIZE)):
+    # After SuggestShipType (EAX its type, ESI the design): keep an explicitly chosen KE or FF only if it
+    # fits its era displacement range AND escort class-identity bounds (cal <= 6", belt <= 1", no flight deck).
+    c = Code(at["suggest"]); c.emit(b"\x51\x52\x53")                          # push ecx, edx, ebx
+    c.emit(b"\x0f\xb6\x8e"); c.u32(TYPE); c.emit(b"\x8b\x56\x2c")            # ecx = type, edx = tons
+    c.emit(b"\x83\x7e\x6d"+bytes([ESCORT_MAX_CALIBRE])); c.branch(b"\x0f\x8f", "keep")
+    c.emit(b"\x83\x7e\x40"+bytes([ESCORT_MAX_BELT])); c.branch(b"\x0f\x8f", "keep")
+    c.emit(b"\x80\xbe\xd9\x09\x00\x00\x00"); c.branch(b"\x0f\x85", "keep")   # no flight deck
+    c.emit(b"\x8b\x1d"); c.u32(year_ptr); c.emit(b"\x8b\x1b")                # ebx = campaign year
+    for kind, low, tiers in ((FF, FF_SIZE[0], FF_TIERS), (KE, KE_SIZE[0], KE_TIERS)):
         c.emit(b"\x83\xf9"+bytes([kind])); c.branch(b"\x0f\x85", f"not{kind}")
         c.emit(b"\x81\xfa"); c.u32(low); c.branch(b"\x0f\x8c", "keep")
-        c.emit(b"\x81\xfa"); c.u32(high); c.branch(b"\x0f\x8f", "keep")
-        c.emit(b"\xb8"+struct.pack("<I", KE)); c.branch(b"\xe9", "keep")        # the game reads a frigate as KE
+        for yr, cap in tiers:
+            if yr:
+                c.emit(b"\x81\xfb"); c.u32(yr); c.branch(b"\x0f\x8c", f"sbelow_{kind}_{yr}")
+            c.emit(b"\x81\xfa"); c.u32(cap); c.branch(b"\x0f\x8f", "keep")
+            c.emit(b"\xb8"+struct.pack("<I", KE)); c.branch(b"\xe9", "keep") # the game reads a frigate as KE
+            if yr:
+                c.mark(f"sbelow_{kind}_{yr}")
         c.mark(f"not{kind}")
-    c.mark("keep"); c.emit(b"\x5a\x59"+bytes.fromhex(SUGGEST)+b"\xc3")
+    c.mark("keep"); c.emit(b"\x5b\x5a\x59"+bytes.fromhex(SUGGEST)+b"\xc3")
     put(at["suggest"], c.finish())
     plans.append(patch("Frigate type: type suggestion", n["suggest"], bytes.fromhex(SUGGEST),
                        b"\xe8"+struct.pack("<i", at["suggest"]-n["suggest"]-5)))
@@ -272,9 +298,9 @@ def attach(wait=30):
             image, plans = build(allocation, info)
             memory.write(handle, allocation, image); rt.K.FlushInstructionCache(handle, allocation, len(image))
             verify(handle, plans, "original")
-            for plan in plans:
-                rt.write_code(handle, plan["address"], bytes.fromhex(plan["original"]), bytes.fromhex(plan["replacement"]))
-                applied.append(plan)
+            batch = [(plan["address"], bytes.fromhex(plan["original"]), bytes.fromhex(plan["replacement"])) for plan in plans]
+            rt.write_code_batch(handle, batch)
+            applied.extend(plans)
             verify(handle, plans, "replacement")
             for slot, value in zip(slots, SLOT_VALUES): memory.write(handle, slot, struct.pack("<I", value))
             saved = {"pid": pid, "base": module, "attached": True, "allocation": allocation, "patches": plans,
@@ -293,6 +319,21 @@ def attach(wait=30):
 
 
 def verify(handle, plans, key):
+    if not plans:
+        return
+    min_addr = min(plan["address"] for plan in plans)
+    max_end = max(plan["address"] + len(plan[key]) // 2 for plan in plans)
+    if max_end - min_addr <= 16 * 1024 * 1024:
+        try:
+            span = rt.read(handle, min_addr, max_end - min_addr)
+            for plan in plans:
+                data = bytes.fromhex(plan[key])
+                off = plan["address"] - min_addr
+                if span[off:off + len(data)] != data:
+                    raise ValueError("The frigate type attachment changed; operation refused.")
+            return
+        except OSError:
+            pass
     for plan in plans:
         data = bytes.fromhex(plan[key])
         if rt.read(handle, plan["address"], len(data)) != data:

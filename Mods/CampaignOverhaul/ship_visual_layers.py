@@ -19,20 +19,50 @@ ADD_GUARD = re.compile(rb"\x8b\x83\x6c\x0e\x00\x00\x8b\x80\xaa\x00\x00\x00(\x83\
 # Both LoadMe loops: graphics.Add(item); inc esi; cmp esi, 25; jne next section.
 LOAD_LOOP = re.compile(rb"\x8b\x83\xaa\x00\x00\x00(?:\x8b\xd7|\x8b\x55\xfc)\xe8....\x46(\x83\xfe\x19)\x0f\x85", re.S)
 LIMITS = (("add", ADD_GUARD, 3), ("load", LOAD_LOOP, 2))
+# Same 5 sites when an external mod (e.g. RTW3Loader's ship_graphics.dll) already raised the limit to 100.
+ADD_GUARD_EXTERNAL = re.compile(rb"\x8b\x83\x6c\x0e\x00\x00\x8b\x80\xaa\x00\x00\x00(\x83\x78\x08\x64)\x7c", re.S)
+LOAD_LOOP_EXTERNAL = re.compile(rb"\x8b\x83\xaa\x00\x00\x00(?:\x8b\xd7|\x8b\x55\xfc)\xe8....\x46(\x83\xfe\x64)\x0f\x85", re.S)
+EXTERNAL_LIMITS = (("add", ADD_GUARD_EXTERNAL, 3), ("load", LOAD_LOOP_EXTERNAL, 2))
 
 
 def discover(blob, text_base):
-    """Locate the three add guards and the two design-file load loops by their exact native bytes."""
+    """Locate the three add guards and the two design-file load loops by their exact native bytes.
+
+    If all five sites already hold MAX_VISUALS (100) with matching surrounding opcodes (e.g. patched by
+    RTW3Loader's ship_graphics.dll), return a clean 0-write result marked already_applied_by='external'.
+    """
     sites = []
+    native_counts = []
     for kind, pattern, count in LIMITS:
         found = list(pattern.finditer(blob))
+        native_counts.append((kind, found, count))
+    if all(len(found) == count for _, found, count in native_counts):
+        for kind, found, _ in native_counts:
+            for match in found:
+                original = match.group(1)
+                sites.append({"kind": kind, "address": text_base + match.start(1), "original": original.hex(),
+                              "replacement": (original[:-1] + bytes([MAX_VISUALS])).hex()})
+        return {"sites": sites, "native_limit": NATIVE_LIMIT, "visual_limit": MAX_VISUALS}
+    if all(len(found) == 0 for _, found, _ in native_counts):
+        external_sites = []
+        ext_ok = True
+        for kind, pattern, count in EXTERNAL_LIMITS:
+            found = list(pattern.finditer(blob))
+            if len(found) != count:
+                ext_ok = False
+                break
+            for match in found:
+                current = match.group(1)
+                external_sites.append({"kind": kind, "address": text_base + match.start(1),
+                                       "original": (current[:-1] + bytes([NATIVE_LIMIT])).hex(),
+                                       "replacement": current.hex()})
+        if ext_ok:
+            return {"sites": [], "external_sites": external_sites, "already_applied_by": "external",
+                    "native_limit": NATIVE_LIMIT, "visual_limit": MAX_VISUALS}
+    for kind, found, count in native_counts:
         if len(found) != count:
             raise ValueError(f"Cannot verify the native 25-graphic {kind} limits ({len(found)} of {count} found).")
-        for match in found:
-            original = match.group(1)
-            sites.append({"kind": kind, "address": text_base + match.start(1), "original": original.hex(),
-                          "replacement": (original[:-1] + bytes([MAX_VISUALS])).hex()})
-    return {"sites": sites, "native_limit": NATIVE_LIMIT, "visual_limit": MAX_VISUALS}
+    raise ValueError("Cannot verify the native 25-graphic limits.")
 
 
 def attach(pid):
@@ -52,11 +82,17 @@ def attach(pid):
             previous = json.loads(REPORT.read_text(encoding="utf-8"))
             if (previous.get("adapter_version") == ADAPTER_VERSION and previous.get("pid") == pid
                     and previous.get("base") == base and rt.report_is_current(REPORT, pid)):
-                if all(reads(site, "replacement") for site in previous["sites"]):
+                check_sites = previous.get("external_sites", []) if previous.get("already_applied_by") == "external" else previous["sites"]
+                if all(reads(site, "replacement") for site in check_sites):
                     return previous
                 raise ValueError("The existing ship-graphics attachment has unexpected changes.")
         text_base, blob = rt.text_section(handle, base)
         item = discover(blob, text_base)
+        if item.get("already_applied_by") == "external":
+            item.update(adapter_version=ADAPTER_VERSION, pid=pid, base=base, attached=True,
+                        note="100 Equipment graphics per design already active via external mod (e.g. RTW3Loader ship_graphics.dll); no writes performed.")
+            REPORT.write_text(json.dumps(item, indent=2) + "\n", encoding="utf-8")
+            return item
         if not all(reads(site, "original") for site in item["sites"]):
             raise ValueError("RTW3 changed during ship-graphics preparation. Nothing was applied.")
         written = []

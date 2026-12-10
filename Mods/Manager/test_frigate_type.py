@@ -187,25 +187,47 @@ class ClassRuleTests(unittest.TestCase):
     def test_modern_corvettes_may_carry_torpedoes(self):
         w = self.world(frigate=False)
         self.assertIn("before 1950 have no torpedoes", self.rule(w, ff.KE, 1500, 1949, True))
-        self.assertEqual([self.rule(w, ff.KE, 1500, 1950, True), self.rule(w, ff.KE, 7000, 1990, False)], [None, None])
-        self.assertIn("between 200 and 8000 tons", self.rule(w, ff.KE, 8100, 1990, False))
+        self.assertEqual([self.rule(w, ff.KE, 1500, 1950, True), self.rule(w, ff.KE, 3500, 1955, False),
+                          self.rule(w, ff.KE, 4500, 1990, False)], [None, None, None])
+        self.assertIn("between 200 and the era limit", self.rule(w, ff.KE, 2600, 1949, False))
+        self.assertIn("between 200 and the era limit", self.rule(w, ff.KE, 3600, 1955, False))
+        self.assertIn("between 200 and the era limit", self.rule(w, ff.KE, 4600, 1990, False))
 
     def test_with_the_frigate_a_corvette_is_small_and_a_frigate_large(self):
         w = self.world(frigate=True)
         ke, frigate = (text.format(*size) for text, size in zip(ff.SIZE_TEXT, (ff.KE_SIZE, ff.FF_SIZE)))
         for kind, tons, year, torpedoes, expected in (
-                (ff.KE, 8000, 1990, True, None), (ff.KE, 8001, 1990, False, ke), (ff.KE, 199, 1990, False, ke),
-                (ff.FF, 1499, 1990, False, frigate), (ff.FF, 1500, 1990, True, None), (ff.FF, 12000, 1990, True, None),
-                (ff.FF, 12001, 1990, False, frigate), (ff.FF, 4000, 1940, True, frigate), (ff.KE, 1000, 1940, True, ke)):
+                (ff.KE, 2500, 1940, False, None), (ff.KE, 2501, 1940, False, ke),
+                (ff.KE, 3500, 1955, True, None), (ff.KE, 3501, 1955, False, ke),
+                (ff.KE, 4500, 1990, True, None), (ff.KE, 4501, 1990, False, ke), (ff.KE, 199, 1990, False, ke),
+                (ff.FF, 1499, 1990, False, frigate), (ff.FF, 2500, 1945, False, None), (ff.FF, 2501, 1945, False, frigate),
+                (ff.FF, 4500, 1960, True, None), (ff.FF, 4501, 1960, True, frigate),
+                (ff.FF, 6500, 1990, True, None), (ff.FF, 6501, 1990, False, frigate),
+                (ff.FF, 8500, 2000, True, None), (ff.FF, 8501, 2000, False, frigate),
+                (ff.FF, 2000, 1940, True, frigate), (ff.KE, 1000, 1940, True, ke)):
             self.assertEqual(self.rule(w, kind, tons, year, torpedoes), expected, (kind, tons, year, torpedoes))
 
     def test_the_type_suggestion_keeps_a_chosen_corvette_or_frigate_of_its_size(self):
         w = self.world(frigate=True)
-        for kind, tons, suggested, kept in ((ff.FF, 5000, 9, ff.KE), (ff.FF, 13000, 9, 9), (ff.FF, 1000, 9, 9),
-                                            (ff.KE, 2000, 9, ff.KE), (ff.KE, 9000, 4, 4), (9, 2000, 4, 4)):
+        for kind, tons, year, cal, belt, fd, suggested, kept in (
+                (ff.FF, 5000, 1990, 5, 0, 0, 9, ff.KE),       # 1990 FF <= 6500t kept
+                (ff.FF, 5000, 1960, 5, 0, 0, 9, 9),           # 1960 FF > 4500t rejected
+                (ff.FF, 8500, 2000, 6, 2, 0, 9, ff.KE),       # 2000 FF <= 8500t, 6"/1" kept
+                (ff.FF, 9000, 2000, 5, 0, 0, 9, 9),           # over 2000 FF cap
+                (ff.FF, 1000, 1990, 5, 0, 0, 9, 9),           # under FF min
+                (ff.FF, 5000, 1990, 8, 0, 0, 9, 9),           # 8" guns rejected as FF
+                (ff.FF, 5000, 1990, 5, 6, 0, 9, 9),           # 3" belt rejected as FF
+                (ff.FF, 5000, 1990, 5, 0, 1, 9, 9),           # flight deck rejected as FF
+                (ff.KE, 2000, 1940, 5, 0, 0, 9, ff.KE),       # 1940 KE <= 2500t kept
+                (ff.KE, 4500, 1990, 5, 0, 0, 4, ff.KE),       # 1990 KE <= 4500t kept
+                (ff.KE, 5000, 1990, 5, 0, 0, 4, 4),           # over KE cap
+                (ff.KE, 3000, 1990, 16, 28, 0, 4, 4),         # 16"/14" belt rejected as KE
+                (9, 2000, 1990, 5, 0, 0, 4, 4)):
             w.vm.mem_write(SHIP, bytes(0xA00)); w.put(SHIP+0x2C, tons); w.put(SHIP+ff.TYPE, kind, 1)
+            w.put(SHIP+0x6D, cal); w.put(SHIP+0x40, belt); w.put(SHIP+0x9D9, fd, 1); w.put(STACK+0x200, year)
             w.run(0x5E22E4, 0x5E22E9, EAX=0x12345600 | suggested, ESI=SHIP, ECX=0x1111, EDX=0x2222)
-            self.assertEqual((w.reg("EBX") & 0xFF, w.reg("ECX"), w.reg("EDX")), (kept, 0x1111, 0x2222), (kind, tons))
+            self.assertEqual((w.reg("EBX") & 0xFF, w.reg("ECX"), w.reg("EDX")), (kept, 0x1111, 0x2222),
+                             (kind, tons, year, cal, belt, fd))
             self.assertEqual(bool(w.reg("EFLAGS") & 0x40), kept == 0x11)
 
 

@@ -524,10 +524,14 @@ def ai_pass(address, info, predicate, scratch):
     c.branch(b"\xe8", "smaller"); c.branch(b"\xe8", "fit"); c.emit(b"\xc3")
     c.mark("fit_first"); c.branch(b"\xe8", "fit"); c.branch(b"\xe8", "smaller")
     c.mark("done"); c.emit(b"\xc3")
-    c.mark("smaller"); c.emit(b"\x83\xbb"); c.u32(WEIGHT_LEFT); c.emit(b"\x64"); c.branch(b"\x0f\x8e", "back")
-    c.emit(b"\x8b\x43\x2c\x83\xe8\x64\x3b\x05"); c.u32(original); c.branch(b"\x0f\x8c", "back")
-    c.emit(b"\x8b\xcd\x0f\xaf\x0d"); c.u32(per_cell); c.emit(b"\x3b\xc1"); c.branch(b"\x0f\x8c", "back")
-    c.emit(b"\x89\x43\x2c"); recalculate(); c.branch(b"\xe9", "smaller")
+    c.mark("smaller"); c.emit(b"\x8b\x83"); c.u32(WEIGHT_LEFT); c.emit(b"\x83\xe8\x64"); c.branch(b"\x0f\x8e", "back")
+    # Coarse-step halving: step = max(100, ((WeightLeft - 100) // 200) * 100), falling back to 100t near the floor.
+    c.emit(b"\x99\xb9\xc8\x00\x00\x00\xf7\xf9\x85\xc0"); c.branch(b"\x0f\x8f", "step_ok"); c.emit(b"\x40")
+    c.mark("step_ok"); c.emit(b"\x6b\xc8\x64\x8b\xc5\x0f\xaf\x05"); c.u32(per_cell)
+    c.emit(b"\x3b\x05"); c.u32(original); c.branch(b"\x0f\x8d", "floor_ok"); c.emit(b"\xa1"); c.u32(original)
+    c.mark("floor_ok"); c.emit(b"\x8b\x53\x2c\x2b\xd1\x3b\xd0"); c.branch(b"\x0f\x8d", "apply_trim")
+    c.emit(b"\x8b\x53\x2c\x83\xea\x64\x3b\xd0"); c.branch(b"\x0f\x8c", "back")
+    c.mark("apply_trim"); c.emit(b"\x89\x53\x2c"); recalculate(); c.branch(b"\xe9", "smaller")
     # A hull that stayed larger: its unused weight becomes aircraft (carriers), speed, then armour, a step at a
     # time while it fits.
     c.mark("fit"); c.emit(b"\x8b\x43\x2c\x3b\x05"); c.u32(original); c.branch(b"\x0f\x8e", "back")

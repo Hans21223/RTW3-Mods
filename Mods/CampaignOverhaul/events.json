@@ -2,7 +2,7 @@
   {
     "slot": 0, "match": "Navy League",
     "question": "The Navy League wants your annual speech to set the tone for the coming estimates debate. Merchants want safer sea lanes, while the press demands a stronger fleet. What case will you make?",
-    "answers": ["Argue for restraint and peaceful trade, accepting a smaller naval budget and criticism from the League.", "Promise to defend our trade and bases without naming an enemy, even if other powers remain suspicious.", "Name XX as the danger and demand a larger navy, gaining influence while sharpening the rivalry."]
+    "answers": ["Argue for restraint and peaceful trade, accepting a smaller naval budget and criticism from the League.", "Promise to defend our trade and bases without naming an enemy, even if other powers remain suspicious.", "Name XX as the danger and demand a larger navy, gaining prestige at higher tension."]
   },
   {
     "slot": 1, "match": "colonial crisis",
@@ -17,7 +17,7 @@
   {
     "slot": 5, "match": "naval rearmament",
     "question": "Naval intelligence reports a new shipbuilding programme in XX. Its purpose is uncertain, but newspapers are already comparing hulls and guns. How should the cabinet respond?",
-    "answers": ["Demand a funded naval response and warn publicly about XX, strengthening our hand and the rivalry.", "Express confidence in the fleet without seeking more money, even if the statement irritates XX.", "Use diplomatic channels to lower the temperature, accepting accusations of complacency."]
+    "answers": ["Demand a funded naval response and warn publicly about XX, sharpening the rivalry.", "Express confidence in the fleet without seeking more money, even if the statement irritates XX.", "Use diplomatic channels to lower the temperature, accepting accusations of complacency."]
   },
   {
     "slot": 7, "match": "world cruise",

@@ -74,18 +74,24 @@ class RetainedBuildSettingsTests(unittest.TestCase):
                 timeline.discover(self.blob, self.base, *years)
 
     def test_hull_limits_reach_every_generated_check(self):
-        limits = large_hulls.hull_limits({"max_tons": 280000, "dd_tons": 15000, "cl_tons": 25000, "ke_tons": 8000,
-                                          "cvl_tons": 45000, "cv_tons": 250000, "cvl_aircraft": 127})
+        limits = large_hulls.hull_limits({"max_tons": 280000, "dd_tons": 15000, "cl_tons": 25000, "ca_tons": 36000,
+                                          "ke_tons": 8000, "cvl_tons": 45000, "cv_tons": 250000, "cvl_aircraft": 127})
         plans, strings = hull_rules.class_patches(self.blob, self.base, 0x10000000, limits)
         patched = {p["label"]: bytes.fromhex(p["replacement"]) for p in plans}
-        for label, value in (("DD class ceiling", 15000), ("DD research hard maximum", 15000), ("Special CL ceiling", 25000),
-                             ("CL 12000 ceiling", 25000), ("KE class ceiling", 8000), ("CVL class ceiling", 45000),
-                             ("CA class ceiling", hull_rules.LIMITS["CA"])):
-            self.assertTrue(patched[label].endswith(struct.pack("<I", value)), label)
-        self.assertEqual(patched["CVL class aircraft"][-1], 127)
-        self.assertEqual(patched["Designer CV limit 2"], b"\xb8"+struct.pack("<I", 250000))
-        for message in ("A DD must be no larger than 15000 tons", "A CVL must carry 4 to 127 aircraft and displace no more than 45000 tons."):
-            self.assertIn(message.encode("utf-16-le"), strings)
+        # DD research hard maximum stays an immediate compare for vls_cells compatibility.
+        self.assertTrue(patched["DD research hard maximum"].endswith(struct.pack("<I", 15000)))
+        # Era/tech-progressive class gates route to thunks in allocation+0x8000.
+        for label in ("DD class ceiling", "CL era ceiling", "CA class ceiling", "KE class ceiling",
+                      "CVL class era ceiling", "Designer CV limit 1", "Designer CV limit 2",
+                      "CVL report era aircraft", "CVL report era displacement"):
+            self.assertIn(patched[label][0], (0xe8, 0xe9), label)
+        for value in (15000, 25000, 36000, 8000, 45000, 250000):
+            self.assertIn(struct.pack("<I", value), strings, value)
+        for message in ("15000 tons", "25000 tons", "36000t", "45000 tons", "127 aircraft"):
+            self.assertIn(message.encode("utf-16-le"), strings, message)
+        # Opt-in free_rules adds the sandbox freed-rule patches without changing default mode.
+        free_plans, _ = hull_rules.class_patches(self.blob, self.base, 0x10000000, limits, free_rules=True)
+        self.assertGreater(len(free_plans), len(plans))
         engine, *_ = hull_rules.machinery_patches(self.blob, self.base, 0x10000000, limits)
         maximum = next(p for p in engine if p["label"] == "Machinery hard maximum")
         self.assertTrue(bytes.fromhex(maximum["replacement"]).endswith(struct.pack("<I", 280000)))

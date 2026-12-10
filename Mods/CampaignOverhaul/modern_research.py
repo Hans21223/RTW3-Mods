@@ -103,16 +103,42 @@ def _parse_relocations(data):
     return tuple(locations)
 
 
+# Guarded external-mod prologue detours from RTW3Loader's Naval Guns +.dll.
+# Naval Guns +.dll's hook installer (dll+0x06530) writes an exact 5-byte E9 <rel32>
+# jump at byte 0..4 and leaves byte 5+ untouched (no 0x90 NOP padding). Restoring
+# only those 5 bytes when byte 0 is 0xE9 keeps byte 5+ and the rest of each audited
+# window fully SHA-256 verified against tampering.
+RTW3LOADER_PROLOGUES = (
+    (0x90AB88, bytes.fromhex("558bec83c4")),   # max_range (battle_ai, modern_railgun); byte 5 (ec) stays native
+    (0x916F90, bytes.fromhex("558bec83c4")),   # heavy_aa (modern_navy); byte 5 (d8) stays native
+    (0x6D66C8, bytes.fromhex("538bd88b83")),   # gundata_handler_2 (modern_railgun); bytes 5..8 (20 05 00 00) stay native
+)
+
+
+def rtw3loader_native_prologues(code):
+    """Undo Naval Guns +.dll's 3 exact 5-byte E9 prologue detours in a normalized .text copy."""
+    out = None
+    for site, old in RTW3LOADER_PROLOGUES:
+        at = site - REFERENCE_TEXT_BASE
+        now = code[at:at + 5]
+        if len(now) == 5 and now[0] == 0xE9:
+            if out is None:
+                out = bytearray(code)
+            out[at:at + 5] = old
+    return code if out is None else bytes(out)
+
+
 def normalize(blob, base):
     import big_guns   # its in-place gun-level and calibre patches read back as native for every audit
-    if base == REFERENCE_TEXT_BASE: return big_guns.native_bytes(blob)
+    if base == REFERENCE_TEXT_BASE:
+        return rtw3loader_native_prologues(big_guns.native_bytes(blob))
     delta = base-REFERENCE_TEXT_BASE
     result = bytearray(blob)
     for offset in text_relocations():
         if offset+4 > len(blob): raise ValueError("Relocation exceeds the native text image.")
         value = struct.unpack_from("<I", result, offset)[0]
         struct.pack_into("<I", result, offset, (value-delta) & 0xffffffff)
-    return big_guns.native_bytes(bytes(result))
+    return rtw3loader_native_prologues(big_guns.native_bytes(bytes(result)))
 
 
 def native_body(blob, base, name, normalized=None):

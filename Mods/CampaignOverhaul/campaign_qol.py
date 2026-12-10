@@ -13,41 +13,47 @@ from hull_rules import patch
 
 REPORT = Path(__file__).with_name("campaign_qol_report.json")
 DEFAULTS = dict(max_active_ships=400, max_building_ships=24, min_procurement_days=28, invade_possessions=1,
-                build_programme_min_percent=60)
-# Player invasions (both invasion buttons): any possession may be invaded except a nation's main home region, and
-# home areas no longer need the invading nation to be blockaded. Natively possessions worth 10 or more (every home
-# region and the big colonies) were closed. Main home regions, by possession name in the native map files:
+                allow_semi_home_invasions=0, build_programme_min_percent=60)
+# 3-tier invasion rules:
+# - Tier 1 (protected): ALL Value >= 200 home areas AND all 9 semi-home territories are closed to amphibious invasion
+#   and peace annexation by default (set allow_semi_home_invasions=1 to reopen the 9 semi-homes). Native home-area
+#   blockade checks (0x6E6351, 0x6F6172) are preserved.
+# - Tier 2 (large colonies, Value 10-199 non-semi-home): India (40), South Afriica (25), Western Australia (15), etc.
+#   survive CheckForInvasionBattles (0x7E0262/0x7E027A, also fixing native's 0x7E0282 typo), pass InvasionPossible
+#   (including turn-time caller 0x7C96FB) and CheckForPlayerSurpriseInvasion (0x7EA813/0x7EA94B), and use clamped
+#   effective Value in ground combat (0x7C8FD5/0x7C8F2F) for hard multi-turn campaigns (~8-20%/turn).
+# - Tier 3 (neutral expeditions): peacetime execution via 0x7C8B41 (disallowed during wartime), multi-turn resistance,
+#   ChangePossessionOwner (0x7EDE5C), expeditionary funds cost, and diplomatic tension spikes with SensitiveName and
+#   regional powers (stronger for Value >= 8 like The Netherlands).
 HOMELANDS = ("United Kingdom", "Germany", "Western France", "Northwestern Spain", "Italian West Coast", "Austria-Hungary",
              "Japan", "Western Russia", "Eastern USA", "Northern China", "Turkey", "Argentina", "Brazil", "Persia",
-             "India", "Java", "South Afriica")   # the last three are home areas only in the superstate start
+             "India", "Java", "South Afriica")   # primary capitals (used when allow_semi_home_invasions=1)
+SEMI_HOMES = ("Southern France", "Eastern Spain", "Italian East Coast", "Southeastern seaboard", "Gulf coast",
+              "Western USA", "Russian Far East", "Eastern Germany", "Southern China")
 DOCK_LIMIT = 200000                               # largest dock the Build button reaches (native 90,000)
-HOME_VALUE = 200                                  # a home area's Value; a homeland worth less is ordinary land
-INVASION = (dict(site=0x6E6327, ok=0x6E6342, end=0x6E63E9, blockade=0x6E6351),    # bnInvasionClick
-            dict(site=0x6F6148, ok=0x6F6163, end=0x6F6228, blockade=0x6F6172))    # bnInvasionTargetClick
-HOMELAND_TEXT = "A nation's main home area cannot be invaded. Its other regions and possessions can."
-# The invasion range routine also gives possessions worth more than 10 no range. Only for the two player buttons
-# (by return address) it now applies the main home region rule; the AI's invasion planning keeps the native rule.
-INVASION_RANGE = dict(site=0x7F2DC4, ok=0x7F2DDF, zero=0x7F2DCD, players=(0x6E62E6, 0x6F61B5))
-# Colonising and big targets. Possession details enables "Set invasion target" natively only for owned
-# possessions worth 15 or less; the turn processing re-checks the player's target each turn (its owner's
-# relation, then worth over 15 clears it) and lands with a weather roll, the blockade rule, force and margin
-# rolls, or schedules an invasion battle against the owner. Neutral targets (no owner, which those checks and
-# the battle would read) take the weather and blockade rules, the native minimum force and any enemy fleets
-# in the area, then land; landing on a neutral possession makes it the player's (owner pointer, and the owner
-# name that SetPossessionOwners resolves on load). Big owned targets stay open unless a main homeland.
-# Invasion code in the 0x3000-byte allocation: (offset, room). The name checks compare against all the main
-# homelands, so each needs more than 0x100 bytes.
-INVASION_CODE = dict(ui=(0x2000, 0x200), turn=(0x2200, 0x300), success=(0x1580, 0x80), range=(0x1600, 0x200),
-                     invasions=((0x1800, 0x200), (0x1A00, 0x200)), literals=(0x2500, 0x800),
-                     peace=((0x2D00, 0x180), (0x2E80, 0x180)))
-# Peace terms after a won war (SelectPossessionsAfterWar): the list natively offered only possessions worth 10 or
-# less (Western Australia is 15), in areas next to our own possessions. With invade_possessions it follows the
-# invasion rule: any possession but a main home region. The adjacency rule and the permitted total value stay.
+HOME_VALUE = 200                                  # a home area's Value
+INVASION = (dict(site=0x6E6327, ok=0x6E6342, end=0x6E63E9),    # bnInvasionClick (blockade check kept native)
+            dict(site=0x6F6148, ok=0x6F6163, end=0x6F6228))    # bnInvasionTargetClick (blockade check kept native)
+HOMELAND_TEXT = "A nation's home or semi-home territory cannot be invaded."
+# The invasion range routine also gives possessions worth more than 10 no range. For player UI buttons and the
+# turn-time player invasion roll (0x7C96FB) it applies the Tier 1/2 rule; AI planning keeps the native rule.
+INVASION_RANGE = dict(site=0x7F2DC4, ok=0x7F2DDF, zero=0x7F2DCD, players=(0x6E62E6, 0x6F61B5, 0x7C96FB))
+# Invasion code in the 0x4000-byte allocation: (offset, room), placed in 0x1180..0x2FFF (after procurement state).
+INVASION_CODE = dict(protected=(0x1180, 0x200), ui=(0x1380, 0x100), turn=(0x1480, 0x100), range=(0x1580, 0x100),
+                     invasions=((0x1680, 0x80), (0x1700, 0x80)), peace=((0x1780, 0x80), (0x1800, 0x80)),
+                     battle_target=(0x1880, 0x80), enemy_target=(0x1900, 0x80),
+                     surprise=((0x1980, 0x80), (0x1A00, 0x80)),
+                     combat_counter=(0x1A80, 0x80), combat_capture=(0x1B00, 0x80),
+                     peace_neutral=(0x1B80, 0x380), literals=(0x1F00, 0x1000))
+# Peace terms after a won war (SelectPossessionsAfterWar): Tier 2 colonies (not Tier 1 homelands/semi-homes).
 PEACE = (dict(site=0x7C460A, size=10, ok=0x7C4614, skip=0x7C4731),    # the defeated enemies' possessions
          dict(site=0x7C46AE, size=6, ok=0x7C46B4, skip=0x7C4731))     # one nation's possessions
 COLONY = dict(ui=0x7B9B78, ui_set=0x7B9B96, turn=0x7C95B1, proceed=0x7C95D8, skip=0x7C98D9, weather=0x7C87C4,
-              weather_delay=0x7C95E3, blockade_delay=0x7C9667, force_delay=0x7C986B, landed=0x7C9786,
-              blockade=0x8203B8, strength=0x7326CC, success=0x7C97D5, success_native=0x7C97DC, success_done=0x7C97E2)
+              strength=0x7326CC, at_war=0x79D5FC, random=0x307834, change_owner=0x7EDE5C,
+              at_war_site=0x7C8B41, at_war_continue=0x7C8B4E, peace_skip=0x7C98F4)
+TIER2 = dict(player_site=0x7E0262, player_next=0x7E0270, enemy_site=0x7E027A, enemy_next=0x7E0288,
+             surprise=((0x7EA813, 0x7EA819, 0x7EA861), (0x7EA94B, 0x7EA951, 0x7EA95C)),
+             counter_site=0x7C8F2F, counter_back=0x7C8F35, capture_site=0x7C8FD5, capture_back=0x7C8FDD)
 # Designer mouse wheel: FormShow installs a form OnMouseWheel handler that steps the box under the
 # mouse pointer (Vcl.Controls.FindVCLWindow), whatever has the focus: a TSpinEdit by its Increment through
 # its own SetValue, a TSpinButton through its own click events, a drop-down list (TComboBox with an OnChange:
@@ -109,7 +115,7 @@ def discover(blob, base, settings=None):
     import live_cheats as live
     values = dict(DEFAULTS, **(settings or {}))
     limits = dict(max_active_ships=(50,10000), max_building_ships=(1,1000), min_procurement_days=(1,90), invade_possessions=(0,1),
-                  build_programme_min_percent=(0,100))
+                  allow_semi_home_invasions=(0,1), build_programme_min_percent=(0,100))
     if values.keys() != DEFAULTS.keys() or any(type(v) is not int or not limits[k][0] <= v <= limits[k][1] for k,v in values.items()):
         raise ValueError("Unsupported AI procurement limits.")
     normal = audit.normalize(blob, base)
@@ -138,7 +144,14 @@ def discover(blob, base, settings=None):
                (0x6b7035,16,"80064ecdb6700d14205581072be1fde584540a60c10087d27672e503ddf67348"),   # unopposed enemy invasion
                (0x6b714a,12,"9c54f0fd4a3767ac69936b29e0b14a977acbf7d4c1fc70dd77011b24c501988f"),   # surprise landing offer
                (0x7f92c5,13,"b859a9ee9bbc13e6fa3a925cb63060f6622d20e2ffdba4fd7f804a0ae33ec535"),   # enemy landing after battle
-               (0x7c8b89,36,"6339b9265ef6b2a3e292596ef7b5e7341a0cd22f6cdac2a2a377608026158bc3"))   # turn's land combat
+               (0x7c8b89,36,"6339b9265ef6b2a3e292596ef7b5e7341a0cd22f6cdac2a2a377608026158bc3"),   # turn's land combat
+               (0x7e0258,48,"66e37383a1ad9492fcd6db1a8549658eb12d2b10ad2e45bd7786fee8f05ce23e"),   # CheckForInvasionBattles
+               (0x7ea80e,16,"8a314372b7dd2160feeee154c4f481d6a9d037fd56ca7e3e1e6961b8565b5dac"),   # surprise invasion 1
+               (0x7ea949,20,"c5afc59b032a5f1fbfe82b4e8e487f1ff61a2d7beaa22ad2778ec9e237bfc0e6"),   # surprise invasion 2
+               (0x7c8f2d,16,"dc892ad77bc0a32234ada63f823953aa10b2c558155d296854e85ef1272917b7"),   # ground combat counter
+               (0x7c8fd3,21,"ec27246a5f8443562daac4926648994c44cb1f52c820b31796f02ba7663e2bcb"),   # ground combat capture
+               (0x7c8b41,16,"43bd82fb8e9cf7b1bc2f580440c185a3d89eeddc461889447f8f61be484026c8"),   # AtWar gate
+               (0x7ede5c,32,"513cb20a5d7c4c5c4552efdd5d2390a19672028aa4caff10955e61769f3ee831"))   # ChangePossessionOwner
     for reference,size,digest in windows:
         at = reference-0x301000
         if hashlib.sha256(normal[at:at+size]).hexdigest() != digest:
@@ -210,6 +223,8 @@ def discover(blob, base, settings=None):
                 invasion_range={k: (tuple(x+delta for x in v) if isinstance(v, tuple) else v+delta) for k, v in INVASION_RANGE.items()},
                 colony=dict({k: v+delta for k, v in COLONY.items()},
                             minimum=struct.unpack_from("<I", blob, 0x7C96C9+delta-base)[0]),   # its MOV EAX,[minimum force]
+                tier2=dict({k: (tuple(tuple(x+delta for x in t) for t in v) if k == "surprise" else v+delta)
+                            for k, v in TIER2.items()}),
                 string_equal=0x30c7cc+delta,
                 programme=dict({k: (tuple(x+delta for x in v) if isinstance(v, tuple) else v+delta) for k, v in PROGRAMME.items()},
                                main_var=struct.unpack_from("<I", blob, PROGRAMME["main_load"]+delta-base+1)[0],
@@ -284,89 +299,172 @@ def wheel_hook(address, handler, info):
     return c.finish()
 
 
-def invasion_thunk(address, item, names, text, info):
-    """Invasion button, EAX selected possession, in place of its CMP [EAX+58h],10 / JL: small possessions pass
-    natively; bigger ones pass unless their name is a main home region."""
-    c=Code(address); c.emit(b"\x83\x78\x58\x0a"); c.branch(b"\x0f\x8c",item["ok"]); c.emit(b"\x50")
-    c.emit(b"\x81\x78\x58"); c.u32(HOME_VALUE); c.branch(b"\x0f\x85","pass")
-    for name in names:
-        c.emit(b"\x8b\x04\x24\x8b\x40\x54\xba"); c.u32(name); c.branch(b"\xe8",info["string_equal"]); c.branch(b"\x0f\x84","home")
-    c.mark("pass"); c.emit(b"\x58"); c.branch(b"\xe9",item["ok"])
+def is_protected_thunk(address, names, info):
+    """Tier 1 check: EAX possession -> AL=1 if protected (blocked from invasion/peace), AL=0 if allowed.
+    Preserves EBX, ESI, EDI, EBP. Default (allow_semi_home_invasions=0): Value >= 200 OR Name in SEMI_HOMES.
+    Opt-in (allow_semi_home_invasions=1): Value >= 200 AND Name in HOMELANDS."""
+    c=Code(address); c.emit(b"\x53\x8b\xd8")                                         # push ebx; mov ebx, eax
+    if info["settings"]["allow_semi_home_invasions"]:
+        c.emit(b"\x81\x7b\x58"); c.u32(HOME_VALUE); c.branch(b"\x0f\x8c","allowed")
+        for name in names:
+            c.emit(b"\x8b\x43\x54\xba"); c.u32(name); c.branch(b"\xe8",info["string_equal"]); c.branch(b"\x0f\x84","protected")
+        c.mark("allowed"); c.emit(b"\x33\xc0\x5b\xc3")
+        c.mark("protected"); c.emit(b"\xb8\x01\x00\x00\x00\x5b\xc3")
+    else:
+        c.emit(b"\x81\x7b\x58"); c.u32(HOME_VALUE); c.branch(b"\x0f\x8d","protected")
+        for name in names:
+            c.emit(b"\x8b\x43\x54\xba"); c.u32(name); c.branch(b"\xe8",info["string_equal"]); c.branch(b"\x0f\x84","protected")
+        c.emit(b"\x33\xc0\x5b\xc3")
+        c.mark("protected"); c.emit(b"\xb8\x01\x00\x00\x00\x5b\xc3")
+    return c.finish()
+
+
+def invasion_thunk(address, item, is_protected, text, info):
+    """Invasion button, EAX selected possession, in place of CMP [EAX+58h],10 / JL: Tier 2/3 pass; Tier 1 blocked."""
+    c=Code(address); c.emit(b"\x50"); c.branch(b"\xe8",is_protected)
+    c.emit(b"\x84\xc0"); c.branch(b"\x0f\x85","home")
+    c.emit(b"\x58"); c.branch(b"\xe9",item["ok"])
     c.mark("home"); c.emit(b"\x58\x83\xc9\xff\x83\xca\xff\xb8"); c.u32(text); c.branch(b"\xe8",info["message"]); c.branch(b"\xe9",item["end"])
     return c.finish()
 
 
-def peace_thunk(address, item, names, info):
-    """Peace terms list, EBX possession: in place of its CMP [EBX+58h],0Bh / JGE skip. Small possessions pass
-    natively; bigger ones pass unless their name is a main home region."""
-    c=Code(address); c.emit(b"\x83\x7b\x58\x0b"); c.branch(b"\x0f\x8c",item["ok"])
-    c.emit(b"\x81\x7b\x58"); c.u32(HOME_VALUE); c.branch(b"\x0f\x85",item["ok"])
-    for name in names:
-        c.emit(b"\x8b\x43\x54\xba"); c.u32(name); c.branch(b"\xe8",info["string_equal"]); c.branch(b"\x0f\x84",item["skip"])
+def peace_thunk(address, item, is_protected, info):
+    """Peace terms list, EBX possession: in place of CMP [EBX+58h],0Bh / JGE skip. Tier 2 passes; Tier 1 skipped."""
+    c=Code(address); c.emit(b"\x8b\xc3"); c.branch(b"\xe8",is_protected)
+    c.emit(b"\x84\xc0"); c.branch(b"\x0f\x85",item["skip"])
     c.branch(b"\xe9",item["ok"])
     return c.finish()
 
 
-def range_thunk(address, item, names, info):
-    """Invasion range routine, frame EBP, [ebp-0Ch] possession, [ebp+4] caller: in place of its value check.
-    Small possessions pass; bigger ones get no range unless a player button asks and they are no main homeland."""
+def range_thunk(address, item, is_protected, info):
+    """Invasion range routine, frame EBP, [ebp-0Ch] possession, [ebp+4] caller: Value <= 10 passes natively;
+    larger possessions pass for whitelisted player callers (UI buttons + 0x7C96FB) unless Tier 1 protected."""
     c=Code(address); c.emit(b"\x8b\x45\xf4\x83\x78\x58\x0a"); c.branch(b"\x0f\x8e",item["ok"])
     c.emit(b"\x8b\x4d\x04")
     for player in item["players"]:
         c.emit(b"\x81\xf9"); c.u32(player); c.branch(b"\x0f\x84","player")
     c.branch(b"\xe9",item["zero"])
-    c.mark("player"); c.emit(b"\x50")
-    c.emit(b"\x81\x78\x58"); c.u32(HOME_VALUE); c.branch(b"\x0f\x85","pass")
-    for name in names:
-        c.emit(b"\x8b\x04\x24\x8b\x40\x54\xba"); c.u32(name); c.branch(b"\xe8",info["string_equal"]); c.branch(b"\x0f\x84","home")
-    c.mark("pass"); c.emit(b"\x58"); c.branch(b"\xe9",item["ok"])
-    c.mark("home"); c.emit(b"\x58"); c.branch(b"\xe9",item["zero"])
+    c.mark("player"); c.branch(b"\xe8",is_protected)
+    c.emit(b"\x84\xc0"); c.branch(b"\x0f\x85",item["zero"])
+    c.branch(b"\xe9",item["ok"])
     return c.finish()
 
 
-def target_button_thunk(address, item, names, info):
-    """Possession details, EBX possession: DL := "Set invasion target" enabled, then the native SetEnabled call.
-    Neutral: yes (colonising). Owned: the native relation test, then big possessions unless a main homeland."""
-    c=Code(address); c.emit(b"\x8b\x43\x61\x85\xc0"); c.branch(b"\x0f\x84","enabled")
+def target_button_thunk(address, item, is_protected, info):
+    """Possession details, EBX possession: DL := 'Set invasion target' enabled, then native SetEnabled call.
+    Neutral: enabled only in peacetime (disallowing free wartime neutral grabs) and if not Tier 1.
+    Owned: native relation test (>40), then allowed unless Tier 1 protected."""
+    c=Code(address); c.emit(b"\x8b\x43\x61\x85\xc0"); c.branch(b"\x0f\x84","neutral")
     c.emit(b"\x81\xb8"); c.u32(0x256); c.u32(0x28); c.branch(b"\x0f\x8e","disabled")
-    c.emit(b"\x83\x7b\x58\x0f"); c.branch(b"\x0f\x8e","enabled")
-    c.emit(b"\x81\x7b\x58"); c.u32(HOME_VALUE); c.branch(b"\x0f\x85","enabled")
-    for name in names:
-        c.emit(b"\x8b\x43\x54\xba"); c.u32(name); c.branch(b"\xe8",info["string_equal"]); c.branch(b"\x0f\x84","disabled")
+    c.emit(b"\x8b\xc3"); c.branch(b"\xe8",is_protected); c.emit(b"\x84\xc0"); c.branch(b"\x0f\x85","disabled")
+    c.branch(b"\xe9","enabled")
+    c.mark("neutral"); c.branch(b"\xe8",item["at_war"]); c.emit(b"\x84\xc0"); c.branch(b"\x0f\x85","disabled")
+    c.emit(b"\x8b\xc3"); c.branch(b"\xe8",is_protected); c.emit(b"\x84\xc0"); c.branch(b"\x0f\x85","disabled")
     c.mark("enabled"); c.emit(b"\xb2\x01"); c.branch(b"\xe9",item["ui_set"])
     c.mark("disabled"); c.emit(b"\x33\xd2"); c.branch(b"\xe9",item["ui_set"])
     return c.finish()
 
 
-def turn_thunk(address, item, names, info):
-    """Turn processing at the player's invasion target, EBX campaign, ESI the possession slot, EBP the frame
-    ([ebp-14h] sea area, [ebp-1Ch] enemy strength there): in place of its owner checks (see COLONY)."""
-    c=Code(address); c.emit(b"\x8b\x06\x8b\x50\x61\x85\xd2"); c.branch(b"\x0f\x84","neutral")
+def turn_thunk(address, item, is_protected, info):
+    """Wartime turn processing at player's invasion target (EBX campaign, ESI slot): neutral targets are skipped
+    during war (no free wartime neutral grabs); owned Tier 2 targets proceed; Tier 1 targets are cleared."""
+    c=Code(address); c.emit(b"\x8b\x06\x8b\x50\x61\x85\xd2"); c.branch(b"\x0f\x84",item["skip"])
     c.emit(b"\x81\xba"); c.u32(0x256); c.u32(0x28); c.branch(b"\x0f\x8e",item["skip"])
-    c.emit(b"\x83\x78\x58\x0f"); c.branch(b"\x0f\x8e",item["proceed"])
-    c.emit(b"\x81\x78\x58"); c.u32(HOME_VALUE); c.branch(b"\x0f\x85",item["proceed"])
-    for name in names:
-        c.emit(b"\x8b\x06\x8b\x40\x54\xba"); c.u32(name); c.branch(b"\xe8",info["string_equal"]); c.branch(b"\x0f\x84","home")
-    c.branch(b"\xe9",item["proceed"])
-    c.mark("home"); c.emit(b"\x33\xc0\x89\x83"); c.u32(0x4a8c); c.branch(b"\xe9",item["skip"])
-    c.mark("neutral"); c.emit(b"\x55"); c.branch(b"\xe8",item["weather"]); c.emit(b"\x59\x84\xc0"); c.branch(b"\x0f\x84",item["weather_delay"])
-    c.emit(b"\x8b\x83"); c.u32(0x3204); c.emit(b"\x80\xb8"); c.u32(0x1c5); c.emit(b"\x00"); c.branch(b"\x0f\x84","force")
-    c.emit(b"\x8b\x93"); c.u32(0x3204); c.emit(b"\x33\xc9\x8b\x45\xec"); c.branch(b"\xe8",item["blockade"])
-    c.emit(b"\x84\xc0"); c.branch(b"\x0f\x84",item["blockade_delay"])
-    c.mark("force"); c.emit(b"\x8b\x4d\xec\x8b\x93"); c.u32(0x3204); c.emit(b"\x8b\xc3"); c.branch(b"\xe8",item["strength"])
-    c.emit(b"\x8b\x15"); c.u32(item["minimum"]); c.emit(b"\x03\xd2\x42\x3b\xd0"); c.branch(b"\x0f\x8d",item["force_delay"])
-    c.emit(b"\x39\x45\xe4"); c.branch(b"\x0f\x8d",item["force_delay"])
-    c.branch(b"\xe9",item["landed"])
+    c.branch(b"\xe8",is_protected); c.emit(b"\x84\xc0"); c.branch(b"\x0f\x84",item["proceed"])
+    c.emit(b"\x33\xc0\x89\x83"); c.u32(0x4a8c); c.branch(b"\xe9",item["skip"])
     return c.finish()
 
 
-def colony_thunk(address, item, info):
-    """Turn-time landing, ESI the target's slot, EBX campaign: a neutral possession becomes the player's;
-    others are marked invaded as native."""
-    c=Code(address); c.emit(b"\x8b\x06\x83\x78\x61\x00"); c.branch(b"\x0f\x85","native")
-    c.emit(b"\x8b\x93"); c.u32(0x3204); c.emit(b"\x89\x50\x61\x8d\x40\x65\x8b\x52\x04"); c.branch(b"\xe8",info["string_assign"])
-    c.branch(b"\xe9",item["success_done"])
-    c.mark("native"); c.emit(b"\x33\xd2\x89\x50\x75"); c.branch(b"\xe9",item["success_native"])
+def battle_target_thunk(address, field_offset, next_addr, is_protected):
+    """CheckForInvasionBattles (0x7E0262 / 0x7E027A): EAX target, EBX campaign. Only clear if Tier 1 protected;
+    for enemy target (0x7E027A), clears [EBX+0x4A94] instead of native's typo [EBX+0x4A8C]."""
+    c=Code(address); c.branch(b"\xe8",is_protected); c.emit(b"\x84\xc0"); c.branch(b"\x0f\x84",next_addr)
+    c.emit(b"\x33\xc0\x89\x83"); c.u32(field_offset); c.branch(b"\xe9",next_addr)
+    return c.finish()
+
+
+def surprise_thunk(address, ok_addr, blocked_addr, is_protected):
+    """CheckForPlayerSurpriseInvasion (0x7EA813 / 0x7EA94B): EBX possession. Allow Tier 2; block Tier 1."""
+    c=Code(address); c.emit(b"\x8b\xc3"); c.branch(b"\xe8",is_protected)
+    c.emit(b"\x84\xc0"); c.branch(b"\x0f\x85",blocked_addr); c.branch(b"\xe9",ok_addr)
+    return c.finish()
+
+
+def combat_counter_thunk(address, back_addr):
+    """Ground combat defender counterattack roll (0x7C8F2F): EAX random(100) preserved, EDX possession.
+    Sets EDX = eff_val(Value) + 20 where eff_val(v) = v if v<=10 else min(22, 10 + (v-10)//4)."""
+    c=Code(address); c.emit(b"\x8b\x52\x58\x83\xfa\x0a"); c.branch(b"\x0f\x8e","done")
+    c.emit(b"\x83\xea\x0a\xc1\xfa\x02\x83\xc2\x0a\x83\xfa\x16"); c.branch(b"\x0f\x8e","done")
+    c.emit(b"\xba\x16\x00\x00\x00")
+    c.mark("done"); c.emit(b"\x83\xc2\x14"); c.branch(b"\xe9",back_addr)
+    return c.finish()
+
+
+def combat_capture_thunk(address, back_addr):
+    """Ground combat attacker capture roll (0x7C8FD5): EAX random(100) preserved, EDX possession.
+    Sets ECX = 30 - eff_val(Value) where eff_val(v) = v if v<=10 else min(22, 10 + (v-10)//4)."""
+    c=Code(address); c.emit(b"\x8b\x4a\x58\x83\xf9\x0a"); c.branch(b"\x0f\x8e","done")
+    c.emit(b"\x83\xe9\x0a\xc1\xf9\x02\x83\xc1\x0a\x83\xf9\x16"); c.branch(b"\x0f\x8e","done")
+    c.emit(b"\xb9\x16\x00\x00\x00")
+    c.mark("done"); c.emit(b"\xf7\xd9\x83\xc1\x1e"); c.branch(b"\xe9",back_addr)
+    return c.finish()
+
+
+def peace_neutral_thunk(address, item, is_protected, info):
+    """AtWar gate (0x7C8B41, EBX campaign, ESI possession slot, EBP frame with [ebp-14h] sea area):
+    At war -> normal flow (0x7C8B4E). At peace -> if [esi] is player's Neutral InvasionTarget, run multi-turn
+    peacetime expedition with fleet scaling, funds cost, tension spike (SensitiveName + regional powers, stronger
+    for Value >= 8), and ChangePossessionOwner (0x7EDE5C)."""
+    c=Code(address)
+    c.branch(b"\xe8",item["at_war"]); c.emit(b"\x84\xc0"); c.branch(b"\x0f\x85",item["at_war_continue"])
+    c.emit(b"\x8b\x83"); c.u32(0x4a8c); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84",item["peace_skip"])
+    c.emit(b"\x3b\x06"); c.branch(b"\x0f\x85",item["peace_skip"])
+    c.emit(b"\x83\x78\x61\x00"); c.branch(b"\x0f\x85",item["peace_skip"])
+    c.branch(b"\xe8",is_protected); c.emit(b"\x84\xc0"); c.branch(b"\x0f\x84","weather")
+    c.emit(b"\x33\xc0\x89\x83"); c.u32(0x4a8c); c.branch(b"\xe9",item["peace_skip"])
+    c.mark("weather"); c.emit(b"\x55"); c.branch(b"\xe8",item["weather"]); c.emit(b"\x59\x84\xc0"); c.branch(b"\x0f\x84",item["peace_skip"])
+    # Fleet strength > 2*min + 1 + 2*Value
+    c.emit(b"\x8b\x4d\xec\x8b\x93"); c.u32(0x3204); c.emit(b"\x8b\xc3"); c.branch(b"\xe8",item["strength"])
+    c.emit(b"\x8b\x15"); c.u32(item["minimum"]); c.emit(b"\x03\xd2\x42\x8b\x0e\x8b\x49\x58\x03\xc9\x03\xd1\x3b\xc2")
+    c.branch(b"\x0f\x8e",item["peace_skip"])
+    # Multi-turn resistance: turn 1 stages beachhead; turn 2+ rolls random(100) < 35 - min(Value,20) + 5*InvasionCount
+    c.emit(b"\xff\x83"); c.u32(0x4a90); c.emit(b"\x8b\x8b"); c.u32(0x4a90)
+    c.emit(b"\x83\xf9\x02"); c.branch(b"\x0f\x8c",item["peace_skip"])
+    c.emit(b"\x6b\xc9\x05\x83\xc1\x23\x8b\x16\x8b\x52\x58\x83\xfa\x14"); c.branch(b"\x0f\x8e","val_clamped")
+    c.emit(b"\xba\x14\x00\x00\x00")
+    c.mark("val_clamped"); c.emit(b"\x2b\xca\x51\xb8\x64\x00\x00\x00"); c.branch(b"\xe8",item["random"])
+    c.emit(b"\x59\x3b\xc1"); c.branch(b"\x0f\x8d",item["peace_skip"])
+    # Victory: 1) expeditionary funds cost = 500 * max(Value, 1)
+    c.emit(b"\x57\x8b\x06\x8b\x40\x58\x83\xf8\x01"); c.branch(b"\x0f\x8d","val_pos"); c.emit(b"\xb8\x01\x00\x00\x00")
+    c.mark("val_pos"); c.emit(b"\x69\xc0"); c.u32(500); c.emit(b"\x8b\x93"); c.u32(0x3204)
+    c.emit(b"\x29\x82"); c.u32(info["funds"])
+    # 2) diplomatic tension spike: SensitiveName (+6 if Value>=8 else +3) + regional powers (+2 if Value>=8 else +1)
+    c.emit(b"\x8b\x06\x8b\x40\x58\xb9\x03\x00\x00\x00\xbf\x01\x00\x00\x00\x83\xf8\x08"); c.branch(b"\x0f\x8c","small_t")
+    c.emit(b"\xb9\x06\x00\x00\x00\xbf\x02\x00\x00\x00")
+    c.mark("small_t"); c.emit(b"\x8b\x45\xec\x8b\x50\x58\x85\xd2"); c.branch(b"\x0f\x84","no_sens")
+    c.emit(b"\x3b\x93"); c.u32(0x3204); c.branch(b"\x0f\x84","no_sens")
+    c.emit(b"\x01\x8a"); c.u32(0x256)
+    c.mark("no_sens"); c.emit(b"\x52\x57")                                            # [esp]=reg_delta, [esp+4]=sens
+    c.emit(b"\x8b\x83"); c.u32(0xae4); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84","done_reg")
+    c.emit(b"\x8b\x48\x08\x85\xc9"); c.branch(b"\x0f\x8e","done_reg")
+    c.emit(b"\x8b\x55\xec\x8b\x92"); c.u32(0x84); c.emit(b"\x85\xd2"); c.branch(b"\x0f\x84","done_reg")
+    c.emit(b"\x8b\x40\x04")                                                           # eax=nations items, ecx=count, edx=area.Possessions
+    c.mark("outer"); c.emit(b"\x8b\x38\x85\xff"); c.branch(b"\x0f\x84","next_n")
+    c.emit(b"\x3b\xbb"); c.u32(0x3204); c.branch(b"\x0f\x84","next_n")
+    c.emit(b"\x3b\x7c\x24\x04"); c.branch(b"\x0f\x84","next_n")
+    c.emit(b"\x50\x51\x8b\x4a\x08\x85\xc9"); c.branch(b"\x0f\x8e","end_inner")
+    c.emit(b"\x8b\x42\x04")
+    c.mark("inner"); c.emit(b"\x52\x8b\x10\x85\xd2"); c.branch(b"\x0f\x84","next_p")
+    c.emit(b"\x39\x7a\x61"); c.branch(b"\x0f\x84","hit_reg")
+    c.mark("next_p"); c.emit(b"\x5a\x83\xc0\x04\x49"); c.branch(b"\x0f\x85","inner"); c.branch(b"\xe9","end_inner")
+    c.mark("hit_reg"); c.emit(b"\x5a\x8b\x44\x24\x08\x01\x87"); c.u32(0x256)
+    c.mark("end_inner"); c.emit(b"\x59\x58")
+    c.mark("next_n"); c.emit(b"\x83\xc0\x04\x49"); c.branch(b"\x0f\x85","outer")
+    c.mark("done_reg"); c.emit(b"\x83\xc4\x08\x5f")
+    # 3) ChangePossessionOwner(campaign=ebx, possession=[esi], new_owner=player, 0) & clear target
+    c.emit(b"\x6a\x00\x8b\x8b"); c.u32(0x3204); c.emit(b"\x8b\x16\x8b\xc3"); c.branch(b"\xe8",item["change_owner"])
+    c.emit(b"\x33\xc0\x89\x83"); c.u32(0x4a8c); c.emit(b"\x89\x83"); c.u32(0x4a90)
+    c.branch(b"\xe9",item["peace_skip"])
     return c.finish()
 
 
@@ -606,43 +704,58 @@ def attach(wait=30, settings=None):
                 memory.write(handle,target,code); rt.K.FlushInstructionCache(handle,target,len(code))
             if info["settings"]["invade_possessions"]:
                 start,room=INVASION_CODE["literals"]; cursor=allocation+start; names=[]
-                for value in HOMELANDS+(HOMELAND_TEXT,):
+                protected_list=HOMELANDS if info["settings"]["allow_semi_home_invasions"] else SEMI_HOMES
+                for value in protected_list+(HOMELAND_TEXT,):
                     data=struct.pack("<HHiI",1200,2,-1,len(value))+value.encode("utf-16-le")+b"\0\0"
                     memory.write(handle,cursor,data); names.append(cursor+12); cursor+=(len(data)+15)&~15
                 if cursor>allocation+start+room: raise ValueError("QoL rules exceed the reserved code area.")
+                def install_thunk(key, code_of, label, site, size):
+                    offset,room=INVASION_CODE[key]; target=allocation+offset; code=code_of(target)
+                    if len(code)>room: raise ValueError("QoL rules exceed the reserved code area: "+key)
+                    memory.write(handle,target,code); rt.K.FlushInstructionCache(handle,target,len(code))
+                    if site is not None:
+                        plans.append(patch(label,site,blob[site-base:site-base+size],
+                                           b"\xe9"+struct.pack("<i",target-site-5)+b"\x90"*(size-5)))
+                    return target
+                is_protected=install_thunk("protected",lambda t: is_protected_thunk(t,names[:-1],info),None,None,0)
                 item=info["colony"]
-                for name,key,size,code_of in (
-                        ("Invasion target button: neutral and big possessions","ui",6,
-                         lambda t: target_button_thunk(t,item,names[:-1],info)),
-                        ("Turn-time invasion: neutral and big possessions","turn",5,
-                         lambda t: turn_thunk(t,item,names[:-1],info)),
-                        ("Colonise neutral possessions","success",7,lambda t: colony_thunk(t,item,info))):
-                    offset,room=INVASION_CODE[key]; target=allocation+offset;code=code_of(target)
+                install_thunk("ui",lambda t: target_button_thunk(t,item,is_protected,info),
+                              "Invasion target button: Tier 2 colonies and peacetime neutrals",item["ui"],6)
+                install_thunk("turn",lambda t: turn_thunk(t,item,is_protected,info),
+                              "Turn-time invasion: Tier 2 colonies (no wartime neutral grabs)",item["turn"],5)
+                install_thunk("peace_neutral",lambda t: peace_neutral_thunk(t,item,is_protected,info),
+                              "Peacetime neutral expeditions with resistance, funds cost, and tension",item["at_war_site"],13)
+                rng=info["invasion_range"]
+                install_thunk("range",lambda t: range_thunk(t,rng,is_protected,info),
+                              "Invasion range for Tier 2 colonies (UI + turn-time 0x7C96FB)",rng["site"],9)
+                for (offset,room),inv in zip(INVASION_CODE["invasions"],info["invasions"]):
+                    target=allocation+offset; code=invasion_thunk(target,inv,is_protected,names[-1],info)
                     if len(code)>room: raise ValueError("QoL rules exceed the reserved code area.")
                     memory.write(handle,target,code); rt.K.FlushInstructionCache(handle,target,len(code))
-                    plans.append(patch(name,item[key],blob[item[key]-base:item[key]-base+size],
-                                       b"\xe9"+struct.pack("<i",target-item[key]-5)+b"\x90"*(size-5)))
-                offset,room=INVASION_CODE["range"]
-                item=info["invasion_range"];target=allocation+offset;code=range_thunk(target,item,names[:-1],info)
-                if len(code)>room: raise ValueError("QoL rules exceed the reserved code area.")
-                memory.write(handle,target,code); rt.K.FlushInstructionCache(handle,target,len(code))
-                plans.append(patch("Invasion range for big possessions (player)",item["site"],blob[item["site"]-base:item["site"]-base+9],
-                                   b"\xe9"+struct.pack("<i",target-item["site"]-5)+b"\x90"*4))
-                for (offset,room),item in zip(INVASION_CODE["invasions"],info["invasions"]):
-                    target=allocation+offset; code=invasion_thunk(target,item,names[:-1],names[-1],info)
+                    plans.append(patch("Invade Tier 2/3 possessions (Tier 1 protected)",inv["site"],blob[inv["site"]-base:inv["site"]-base+6],
+                                       b"\xe9"+struct.pack("<i",target-inv["site"]-5)+b"\x90"))
+                for (offset,room),pc in zip(INVASION_CODE["peace"],info["peace"]):
+                    target=allocation+offset; code=peace_thunk(target,pc,is_protected,info)
                     if len(code)>room: raise ValueError("QoL rules exceed the reserved code area.")
                     memory.write(handle,target,code); rt.K.FlushInstructionCache(handle,target,len(code))
-                    plans.append(patch("Invade any possession but a main home region",item["site"],blob[item["site"]-base:item["site"]-base+6],
-                                       b"\xe9"+struct.pack("<i",target-item["site"]-5)+b"\x90"))
-                    plans.append(patch("Home areas without a blockade",item["blockade"],blob[item["blockade"]-base:item["blockade"]-base+2],
-                                       b"\xeb"+blob[item["blockade"]-base+1:item["blockade"]-base+2]))
-                for (offset,room),item in zip(INVASION_CODE["peace"],info["peace"]):
-                    target=allocation+offset; code=peace_thunk(target,item,names[:-1],info)
+                    plans.append(patch("Peace terms offer Tier 2 colonies (Tier 1 protected)",pc["site"],
+                                       blob[pc["site"]-base:pc["site"]-base+pc["size"]],
+                                       b"\xe9"+struct.pack("<i",target-pc["site"]-5)+b"\x90"*(pc["size"]-5)))
+                t2=info["tier2"]
+                install_thunk("battle_target",lambda t: battle_target_thunk(t,0x4a8c,t2["player_next"],is_protected),
+                              "CheckForInvasionBattles: keep Tier 2 player targets",t2["player_site"],6)
+                install_thunk("enemy_target",lambda t: battle_target_thunk(t,0x4a94,t2["enemy_next"],is_protected),
+                              "CheckForInvasionBattles: keep Tier 2 enemy targets and fix 0x4a94 typo",t2["enemy_site"],14)
+                for (offset,room),(site,ok_addr,blocked_addr) in zip(INVASION_CODE["surprise"],t2["surprise"]):
+                    target=allocation+offset; code=surprise_thunk(target,ok_addr,blocked_addr,is_protected)
                     if len(code)>room: raise ValueError("QoL rules exceed the reserved code area.")
                     memory.write(handle,target,code); rt.K.FlushInstructionCache(handle,target,len(code))
-                    plans.append(patch("Peace terms offer any possession but a main home region",item["site"],
-                                       blob[item["site"]-base:item["site"]-base+item["size"]],
-                                       b"\xe9"+struct.pack("<i",target-item["site"]-5)+b"\x90"*(item["size"]-5)))
+                    plans.append(patch("CheckForPlayerSurpriseInvasion: allow Tier 2 colonies",site,
+                                       blob[site-base:site-base+6],b"\xe9"+struct.pack("<i",target-site-5)+b"\x90"))
+                install_thunk("combat_counter",lambda t: combat_counter_thunk(t,t2["counter_back"]),
+                              "Ground combat counterattack roll: clamp effective Value",t2["counter_site"],6)
+                install_thunk("combat_capture",lambda t: combat_capture_thunk(t,t2["capture_back"]),
+                              "Ground combat capture roll: clamp effective Value",t2["capture_site"],8)
             if info["settings"]["build_programme_min_percent"]:
                 image,sites=programme_code(allocation+0x3000,info)
                 memory.write(handle,allocation+0x3000,image); rt.K.FlushInstructionCache(handle,allocation+0x3000,len(image))

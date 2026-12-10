@@ -51,21 +51,23 @@ def main():
             return m
 
         labels = {p["label"]: p["address"] for p in class_plans}
-        cvl = labels["CVL class ceiling"]
+        cvl = labels["CVL class era ceiling"]
         common = base+(cvl-base)+rules.unique(blob[cvl-base:cvl-base+0x50], b"\x84\xdb\x75", "class verdict")
 
-        def class_gate(kind, tons, aircraft=0, speed=30, torpedoes=True, patched=True):
+        def class_gate(kind, tons, aircraft=0, speed=30, torpedoes=True, patched=True, year=1948):
             m = machine(patched)
             if kind == "CA":
                 ref = rules.message_ref(blob, base, "A CA must be larger than 4000 tons, have a speed of at least 19 knots, at least 2 inches B armour and main guns larger than 5 in.")
                 start = base+ref-0x40+rules.unique(blob[ref-0x40:ref], b"\x8b\x46\x2c\x3d\xa0\x0f\x00\x00", "CA class gate")
             else:
-                start = labels[{"DD": "DD class ceiling", "CL": "Pre-1928 CL ceiling",
-                                "KE": "KE class ceiling", "CVL": "CVL class ceiling"}[kind]]
+                cl_entry = rules.message_ref(blob, base, "A CL must be larger than 2000 tons, have a speed of at least 17 knots and until 1928 be smaller than 8000 tons.")
+                cl_start = base + cl_entry - 0x50 + rules.unique(blob[cl_entry-0x50:cl_entry], b"\x3d"+struct.pack("<I", 8000), "CL start")
+                start = {"DD": labels["DD class ceiling"], "CL": cl_start,
+                         "KE": labels["KE class ceiling"], "CVL": labels["CVL class era ceiling"]}[kind]
             if kind in ("CL", "KE"):
                 start -= 3  # mov eax/edi,[esi+displacement]
             elif kind == "CVL":
-                start -= 16  # mov edx,[esi+aircraft] and its lower/upper checks
+                start -= 11  # mov edx,[esi+aircraft] and cmp edx,4
             m.mem_write(data+0x2c, struct.pack("<I", tons))
             m.mem_write(data+0xa20, struct.pack("<I", speed))
             m.mem_write(data+0x9e0, struct.pack("<I", aircraft))
@@ -74,22 +76,26 @@ def main():
             m.reg_write(UC_X86_REG_ESI, data)
             m.reg_write(UC_X86_REG_EAX, data+0x2000)
             m.reg_write(UC_X86_REG_EBX, 1)
-            # Native register-call helpers: torpedo presence and string assignment.
+            # Native register-call helpers: torpedo presence, nation/research, and string assignment.
+            refs = rules._discover_runtime_refs(blob, base)
             dd_off = labels["DD class ceiling"]-base
             call = dd_off+rules.unique(blob[dd_off:dd_off+0x20], b"\xe8", "torpedo call")
             target = base+call+5+struct.unpack_from("<i", blob, call+1)[0]
             m.mem_write(target, b"\xb8"+struct.pack("<I", int(torpedoes))+b"\xc3")
+            m.mem_write(refs["get_nation"], b"\xb8"+struct.pack("<I", data+0x3000)+b"\xc3")
+            m.mem_write(refs["has_research"], b"\xb8\x01\x00\x00\x00\xc3")
+            m.mem_write(refs["get_max_cv"], b"\xb8"+struct.pack("<I", 60000)+b"\xc3")
             ref = rules.message_ref(blob, base, "A DD must not be larger than 3800 tons, have a speed of at least 20 knots and have torpedoes.")
             call = ref+4
             assign = base+call+5+struct.unpack_from("<i", blob, call+1)[0]
             m.mem_write(assign, b"\xc3")
-            # A late year lets the original CL code reach its final hard cap.
-            first = labels["Pre-1928 CL ceiling"]-base
-            year_slot, = struct.unpack_from("<I", blob, first+9)
-            page = year_slot & ~4095
-            m.mem_map(page, 4096)
-            m.mem_write(year_slot, struct.pack("<I", data+0x4000))
-            m.mem_write(data+0x4000, struct.pack("<I", 1948))
+            for ptr_addr, slot_addr in ((refs["year_ptr"], data+0x4000), (refs["main_ptr"], data+0x4100)):
+                page = ptr_addr & ~4095
+                try: m.mem_map(page, 4096)
+                except Exception: pass
+                m.mem_write(ptr_addr, struct.pack("<I", slot_addr))
+            m.mem_write(data+0x4000, struct.pack("<I", year))
+            m.mem_write(data+0x4100, struct.pack("<I", data+0x4200))
             m.emu_start(start, common, count=1000)
             if m.reg_read(UC_X86_REG_EIP) != common:
                 raise AssertionError("Class emulation did not reach the native verdict.")
@@ -100,20 +106,21 @@ def main():
                 raise AssertionError(f"{label}: expected {expected}, received {actual}")
             checks.append({"case": label, "passed": True})
 
-        check("Worcester CL 14700: original gate rejects", class_gate("CL", 14700, patched=False), False)
-        check("Worcester CL 14700: expanded gate accepts", class_gate("CL", 14700), True)
-        check("Saipan CVL 14500 / 50 aircraft: original gate rejects", class_gate("CVL", 14500, aircraft=50, patched=False), False)
-        check("Saipan CVL 14500 / 50 aircraft: expanded gate accepts", class_gate("CVL", 14500, aircraft=50), True)
-        for kind, kwargs in (("DD", {}), ("CL", {}), ("KE", {"torpedoes": False}), ("CVL", {"aircraft": 80})):
-            check(kind+" upper boundary accepts", class_gate(kind, rules.LIMITS[kind], **kwargs), True)
-            check(kind+" over upper boundary rejects", class_gate(kind, rules.LIMITS[kind]+100, **kwargs), False)
-        check("CL minimum displacement retained", class_gate("CL", 2000), False)
-        check("CL minimum speed retained", class_gate("CL", 14700, speed=16), False)
-        check("DD requires torpedoes", class_gate("DD", 5000, torpedoes=False), False)
-        check("DD minimum speed retained", class_gate("DD", 5000, speed=19), False)
-        check("KE torpedo restriction retained", class_gate("KE", 4000), False)
-        check("CVL 81 aircraft rejects", class_gate("CVL", 20000, aircraft=81), False)
-        check("CVL minimum aircraft retained", class_gate("CVL", 20000, aircraft=3), False)
+        check("Worcester CL 14700: original gate rejects", class_gate("CL", 14700, patched=False, year=1948), False)
+        check("Worcester CL 14700: expanded gate accepts", class_gate("CL", 14700, year=1948), True)
+        check("Saipan CVL 14500 / 50 aircraft: original gate rejects", class_gate("CVL", 14500, aircraft=50, patched=False, year=1948), False)
+        check("Saipan CVL 14500 / 50 aircraft: expanded gate accepts", class_gate("CVL", 14500, aircraft=50, year=1948), True)
+        for kind, cap, kwargs in (("DD", rules.LIMITS["DD"], {"year": 2005}), ("CL", rules.LIMITS["CL"], {"year": 1985}),
+                                  ("KE", 4500, {"torpedoes": False, "year": 1975}), ("CVL", rules.LIMITS["CVL"], {"aircraft": 80, "year": 1980})):
+            check(kind+" upper boundary accepts", class_gate(kind, cap, **kwargs), True)
+            check(kind+" over upper boundary rejects", class_gate(kind, cap+100, **kwargs), False)
+        check("CL minimum displacement retained", class_gate("CL", 2000, year=1948), False)
+        check("CL minimum speed retained", class_gate("CL", 14700, speed=16, year=1948), False)
+        check("DD requires torpedoes", class_gate("DD", 5000, torpedoes=False, year=1965), False)
+        check("DD minimum speed retained", class_gate("DD", 5000, speed=19, year=1965), False)
+        check("KE torpedo restriction retained pre-1950", class_gate("KE", 2000, torpedoes=True, year=1949), False)
+        check("CVL 81 aircraft rejects", class_gate("CVL", 20000, aircraft=81, year=1980), False)
+        check("CVL minimum aircraft retained", class_gate("CVL", 20000, aircraft=3, year=1980), False)
 
         # Run the original lookup/interpolation instructions, including the
         # native Delphi rounding helper, in an isolated emulated address space.
@@ -162,8 +169,15 @@ def main():
             raise ValueError("Unexpected destroyer hull-technology verdict.")
         dd_call = dd+rules.unique(blob[dd-base:dd-base+0x35], b"\xe8", "destroyer hull-tech call")
         tech = dd_call+5+struct.unpack_from("<i", blob, dd_call-base+1)[0]
-        for tons, available, expected in ((10000, True, True), (10000, False, False), (10100, True, False)):
+        refs = rules._discover_runtime_refs(blob, base)
+        for tons, year, available, expected in ((rules.LIMITS["DD"], 2005, True, True),
+                                                (rules.LIMITS["DD"], 2005, False, False),
+                                                (rules.LIMITS["DD"]+100, 2005, True, False)):
             m = machine(True)
+            page = refs["year_ptr"] & ~4095
+            m.mem_map(page, 4096)
+            m.mem_write(refs["year_ptr"], struct.pack("<I", data+0x4000))
+            m.mem_write(data+0x4000, struct.pack("<I", year))
             m.mem_write(tech, b"\xb8"+struct.pack("<I", int(available))+b"\xc3")
             m.reg_write(UC_X86_REG_ESI, tons)
             m.reg_write(UC_X86_REG_EBX, data)
@@ -191,8 +205,11 @@ def main():
         for p in class_plans:
             if p["label"].startswith("Designer CV limit"):
                 m = machine(True)
-                m.emu_start(p["address"], p["address"]+5)
-                check(p["label"]+" covers United States 65000t", m.reg_read(UC_X86_REG_EAX) >= 65000, True)
+                m.mem_write(refs["get_max_cv"], b"\xb8"+struct.pack("<I", 59400)+b"\xc3")
+                m.mem_write(refs["has_research"], b"\xb8\x01\x00\x00\x00\xc3")
+                m.reg_write(UC_X86_REG_EAX, data+0x3000)
+                m.emu_start(p["address"], p["address"]+5, count=1000)
+                check(p["label"]+" covers United States 65000t with Supercarriers", m.reg_read(UC_X86_REG_EAX) >= 65000, True)
         out = {"ok": True, "test_count": len(checks), "checks": checks,
                "live_process_modified": False, "personal_saves_modified": False,
                "scope": "Native class-size gates and machinery lookup; not complete ship designs or gameplay."}

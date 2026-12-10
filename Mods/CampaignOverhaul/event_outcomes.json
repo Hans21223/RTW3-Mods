@@ -1,0 +1,235 @@
+{
+  "schema": 1,
+  "disabled_questions": [46],
+  "add_responses": {
+    "12": {
+      "answer": 2,
+      "caption": "Permit limited commercial trials to boost domestic yards, accepting a technology-leak risk.",
+      "outcome": [1, 0, 0, 99, 13]
+    },
+    "20": {
+      "answer": 2,
+      "caption": "Lobby parliament publicly for open-bid yard expansion, gaining funds while alarming rivals.",
+      "outcome": [1, 0, 1, 10, 0]
+    },
+    "23": {
+      "answer": 2,
+      "caption": "Submit a fully costed plan for the full battleship requirement, gaining support while sharpening rivalry.",
+      "outcome": [2, 0, 2, 10, 9]
+    },
+    "25": {
+      "answer": 2,
+      "caption": "Offer quiet repair compensation and a joint inquiry, lowering tension at a small budget cost.",
+      "outcome": [-1, 0, -1, 99, 0]
+    },
+    "26": {
+      "answer": 2,
+      "caption": "Use the evidence privately to extract concessions, gaining funding at a cost to honour and relations.",
+      "outcome": [1, -1, 1, 99, 0]
+    },
+    "28": {
+      "answer": 2,
+      "caption": "Send a small delegation rather than host, easing suspicion but risking criticism at home.",
+      "outcome": [0, -1, -1, 10, 0]
+    },
+    "29": {
+      "answer": 2,
+      "caption": "Permit only non-sensitive hull exports, earning modest base resources without tech-leak risk.",
+      "outcome": [100, 0, 1, 10, 0]
+    },
+    "32": {
+      "answer": 2,
+      "caption": "Pay immediate indemnity and hold a joint inquiry, lowering tension at budget and prestige cost.",
+      "outcome": [-1, -1, -1, 99, 0]
+    },
+    "36": {
+      "answer": 2,
+      "caption": "Allow only tightly reviewed, non-combat exports, taking modest revenue without openly backing either side.",
+      "outcome": [100, 0, 0, 10, 0]
+    },
+    "40": {
+      "answer": 2,
+      "caption": "Give a candid assessment: victory is possible, but cannot be guaranteed on the present evidence.",
+      "outcome": [0, 0, 0, 99, 0]
+    },
+    "41": {
+      "answer": 2,
+      "caption": "Request an independent costed review before lobbying, keeping the dispute out of public view.",
+      "outcome": [0, 0, -1, 10, 0]
+    },
+    "42": {
+      "answer": 2,
+      "caption": "Offer naval concessions and neutral mediation, sharply cutting tension at budget and standing cost.",
+      "outcome": [-1, -1, -3, 99, 0]
+    },
+    "47": {
+      "answer": 2,
+      "caption": "Accept a temporary transfer with a readiness review, easing tensions at some cost to your standing.",
+      "outcome": [0, -1, -1, 10, 0]
+    },
+    "60": {
+      "answer": 2,
+      "caption": "Divert a modest budget tranche to stabilize the front without committing to an offensive.",
+      "outcome": [-1, 0, 0, 99, 0]
+    },
+    "61": {
+      "answer": 2,
+      "caption": "Provide limited logistical funding to steady the army without risking a major offensive.",
+      "outcome": [-1, 0, 0, 99, 0]
+    },
+    "64": {
+      "answer": 2,
+      "caption": "Open treaty talks around a verifiable first step, without promising naval cuts in advance.",
+      "outcome": [0, 0, -1, 99, 2]
+    },
+    "65": {
+      "answer": 2,
+      "caption": "Reject the terms but open indirect talks for a limited ceasefire, with only a small chance of agreement.",
+      "outcome": [0, 0, 0, 99, 51]
+    },
+    "67": {
+      "answer": 2,
+      "caption": "Stage a public fleet review instead, boosting prestige while alarming foreign observers.",
+      "outcome": [0, 1, 1, 10, 0]
+    },
+    "68": {
+      "answer": 2,
+      "caption": "Seek a temporary armistice and humanitarian relief before committing to final peace terms.",
+      "outcome": [0, -1, 0, 99, 50]
+    },
+    "69": {
+      "answer": 2,
+      "caption": "Demand evidence and a joint inquiry, keeping forces alert but stopping short of an ultimatum.",
+      "outcome": [1, 0, 4, 99, 0]
+    },
+    "70": {
+      "answer": 2,
+      "caption": "Run a guarded counterintelligence response while preparing, but not yet ordering, retaliation.",
+      "outcome": [1, -1, 5, 99, 0]
+    },
+    "72": {
+      "answer": 2,
+      "caption": "Reject sabotage but leak a stern warning to XX, gaining prestige while raising tension.",
+      "outcome": [0, 1, 1, 99, 0]
+    },
+    "74": {
+      "answer": 2,
+      "caption": "Open talks on a reciprocal, verifiable step before making any concession.",
+      "outcome": [0, 0, 0, 99, 2]
+    },
+    "75": {
+      "answer": 2,
+      "caption": "Make deeper cuts and fund modest social reforms, easing pressure at a greater cost to the navy.",
+      "outcome": [-2, 0, -1, 10, 11]
+    },
+    "76": {
+      "answer": 2,
+      "caption": "Begin reciprocal treaty talks, but make no concession until XX offers a verifiable step.",
+      "outcome": [0, 0, 0, 99, 2]
+    },
+    "79": {
+      "answer": 2,
+      "caption": "Fund a diplomatic reception alongside our winning entry, gaining prestige without raising tension.",
+      "outcome": [-1, 1, 0, 99, 0]
+    }
+  },
+  "overrides": {
+    "26": {
+      "0": [0, 1, 2, 99, 0]
+    },
+    "37": {
+      "1": [0, 0, 0, 10, 0]
+    },
+    "42": {
+      "0": [2, 0, 10, 99, 0]
+    },
+    "44": {
+      "1": [0, 0, 0, 99, 0]
+    },
+    "45": {
+      "1": [-1, 0, 1, 10, 0]
+    },
+    "46": {
+      "1": [-1, 0, 1, 10, 0]
+    },
+    "51": {
+      "2": [100, -1, -1, 10, 11]
+    },
+    "75": {
+      "0": [0, 0, 1, 10, 12]
+    },
+    "82": {
+      "1": [0, 1, 1, 99, 30]
+    },
+    "84": {
+      "1": [-1, 1, -1, 10, 0],
+      "2": [1, -1, 0, 10, 0]
+    },
+    "87": {
+      "0": [0, 2, 2, 99, 0]
+    },
+    "88": {
+      "2": [0, 1, 2, 11, 0]
+    },
+    "90": {
+      "0": [0, -1, -1, 10, 0]
+    },
+    "94": {
+      "0": [1, 1, 2, 99, 30]
+    },
+    "95": {
+      "1": [-1, 0, -1, 10, 0],
+      "2": [-2, 1, -1, 10, 0]
+    },
+    "96": {
+      "0": [1, 1, 3, 99, 30]
+    },
+    "97": {
+      "0": [0, 1, 2, 99, 30]
+    },
+    "98": {
+      "0": [0, 1, 2, 99, 14]
+    }
+  },
+  "captions": {
+    "23": {
+      "0": "Decline the political order and risk losing influence with the naval secretary.",
+      "1": "Approve the reduced battleship requirement now, with a limited increase in support and tension."
+    },
+    "26": {
+      "0": "Release the evidence publicly to pressure XX, gaining prestige while escalating tensions.",
+      "1": "Keep the material confidential and protect the diplomatic relationship."
+    },
+    "29": {
+      "0": "Authorize the full export and take the larger revenue, accepting a technology-leak risk."
+    },
+    "37": {
+      "0": "Condemn the fighting and call for a ceasefire, accepting some diplomatic friction.",
+      "1": "Avoid taking sides and quietly press regional powers to stop the fighting.",
+      "2": "Accuse XX of meddling, gaining a firmer stance while increasing tension."
+    },
+    "44": {
+      "0": "XX is unpredictable. We must strengthen our navy to be ready for anything.",
+      "1": "Observe the new government and wait for its policies before changing course.",
+      "2": "Warn publicly that the change may increase regional instability."
+    },
+    "71": {
+      "2": "We know who is behind this lowly deed! Issue an ultimatum to XX."
+    },
+    "75": {
+      "0": "Keep naval spending high and dismiss the warning, risking a rise in public unrest.",
+      "1": "Accept a modest naval cut without launching a wider reform programme."
+    },
+    "84": {
+      "1": "Fund and join an international anti-piracy task force, easing tensions at a budget cost.",
+      "2": "Let shipping firms hire private guards, preserving naval funds but losing public credit for the response."
+    },
+    "90": {
+      "0": "Cancel the visit quietly, taking a loss of standing to lower tension with the host government."
+    },
+    "95": {
+      "1": "Reroute shipping around the Cape. The delay costs funds but avoids a direct naval challenge.",
+      "2": "Lead an international escort coalition, gaining prestige and easing tensions at high budget cost."
+    }
+  }
+}

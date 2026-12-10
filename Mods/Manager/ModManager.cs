@@ -26,6 +26,18 @@ internal static class Program
     }
 }
 
+internal sealed class BackendException : Exception
+{
+    internal readonly string Code;
+    internal readonly Dictionary<string, object> Response;
+
+    internal BackendException(string message, Dictionary<string, object> response) : base(message)
+    {
+        Response = response;
+        Code = response != null && response.ContainsKey("code") && response["code"] != null ? response["code"].ToString() : "";
+    }
+}
+
 internal sealed class ManagerWindow : Form
 {
     private readonly string game = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
@@ -181,8 +193,10 @@ internal sealed class ManagerWindow : Form
         actions.Controls.Add(Button("Apply selection", async delegate { await ApplySelection(); }, 140));
         actions.Controls.Add(Button("Restore vanilla", async delegate { await RestoreVanilla(); }, 140));
         moreMenu = new ContextMenuStrip { BackColor = panel, ForeColor = ink, ShowImageMargin = false, Font = Font };
+        moreMenu.Items.Add("Add mod / Library folder...", null, async delegate { await AddFromFolder(); });
         moreMenu.Items.Add("Import ZIP...", null, async delegate { await ImportMod(); });
         moreMenu.Items.Add("Export selected...", null, async delegate { await ExportMod(); });
+        moreMenu.Items.Add("Remove added mod...", null, async delegate { await RemoveAddedMod(); });
         moreMenu.Items.Add(new ToolStripSeparator());
         moreMenu.Items.Add("Open mods folder", null, delegate { OpenFolder(Path.Combine(game, "Mods", "Library")); });
         moreMenu.Items.Add("Open backups", null, delegate { OpenFolder(Path.Combine(game, "Mods", "Manager", "backups")); });
@@ -259,7 +273,7 @@ internal sealed class ManagerWindow : Form
                 Dictionary<string, object> response;
                 try { response = json.Deserialize<Dictionary<string, object>>(raw); }
                 catch { throw new Exception("Unexpected loader response: " + raw.Substring(0, Math.Min(raw.Length, 600))); }
-                if (!response.ContainsKey("ok") || !(bool)response["ok"]) throw new Exception(response.ContainsKey("message") ? response["message"].ToString() : "The loader stopped.");
+                if (!response.ContainsKey("ok") || !(bool)response["ok"]) throw new BackendException(response.ContainsKey("message") ? response["message"].ToString() : "The loader stopped.", response);
                 return response;
             }
         });
@@ -557,6 +571,80 @@ internal sealed class ManagerWindow : Form
             await CallBackend("apply", "--enabled", selected);
             Dictionary<string, object> result = await CallBackend("launch", "--accept-experimental");
             Render(result); statusLabel.Text = result["message"].ToString();
+        }
+        catch (Exception error) { ShowFailure(error); }
+        finally { SetBusy(false, statusLabel.Text); }
+    }
+
+    private async Task AddFromFolder()
+    {
+        if (busy) return;
+        using (FolderBrowserDialog picker = new FolderBrowserDialog { Description = "Select a mod folder or an external Library folder (e.g. RTW3Loader\\Manager\\Library)", ShowNewFolderButton = false })
+        {
+            if (picker.ShowDialog(this) != DialogResult.OK || String.IsNullOrWhiteSpace(picker.SelectedPath)) return;
+            string selectedPath = picker.SelectedPath;
+            SetBusy(true, "Reading mod folder...");
+            try
+            {
+                Dictionary<string, object> result = null;
+                BackendException dllError = null;
+                try { result = await CallBackend("add", "--path", selectedPath); }
+                catch (BackendException error)
+                {
+                    if (error.Code != "dll_confirmation_required") throw;
+                    dllError = error;
+                }
+                if (dllError != null)
+                {
+                    ArrayList dlls = dllError.Response.ContainsKey("dll_files") ? dllError.Response["dll_files"] as ArrayList : null;
+                    ArrayList names = dllError.Response.ContainsKey("mods") ? dllError.Response["mods"] as ArrayList : null;
+                    string dllList = dlls != null && dlls.Count > 0 ? String.Join("\n  - ", dlls.Cast<object>().Select(x => x.ToString()).ToArray()) : "external DLL file(s)";
+                    string modList = names != null && names.Count > 0 ? String.Join(", ", names.Cast<object>().Select(x => x.ToString()).ToArray()) : "External mod";
+                    string prompt = "External DLL mod(s): " + modList + "\n\nThis folder includes RTW3Loader DLL file(s) that execute native code in Rule the Waves 3:\n  - " + dllList + "\n\nOnly allow DLL mods from sources you trust. Add them to your Mod Manager library?";
+                    SetBusy(false, "Confirmation required for external DLL mod.");
+                    if (MessageBox.Show(this, prompt, "External DLL mod", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                    {
+                        statusLabel.Text = "Cancelled adding external DLL mod.";
+                        return;
+                    }
+                    SetBusy(true, "Adding external DLL mod(s)...");
+                    result = await CallBackend("add", "--path", selectedPath, "--allow-dll-loader");
+                }
+                string message = result.ContainsKey("message") ? result["message"].ToString() : "Done.";
+                if (result.ContainsKey("status")) Render(result); else Render(await CallBackend("status"));
+                statusLabel.Text = message;
+            }
+            catch (Exception error) { ShowFailure(error); }
+            finally { SetBusy(false, statusLabel.Text); }
+        }
+    }
+
+    private async Task RemoveAddedMod()
+    {
+        if (busy) return;
+        if (mods.SelectedItems.Count != 1) { MessageBox.Show(this, "Select a mod first.", "RTW3 Mod Manager"); return; }
+        Dictionary<string, object> mod = (Dictionary<string, object>)mods.SelectedItems[0].Tag;
+        if (!mod.ContainsKey("added") || !(bool)mod["added"])
+        {
+            MessageBox.Show(this, mod["name"] + " comes with the mods. Uncheck it and click Apply selection instead.", "RTW3 Mod Manager");
+            return;
+        }
+        if (MessageBox.Show(this, "Remove " + mod["name"] + "?\n\nIts files leave the game, original files are restored, and a copy moves to Mods\\Manager\\backups\\removed-mods.", "Remove added mod", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+        string id = mod["id"].ToString();
+        bool wasEnabled = mod.ContainsKey("enabled") && (bool)mod["enabled"];
+        SetBusy(true, "Removing " + mod["name"] + "...");
+        try
+        {
+            if (wasEnabled)
+            {
+                string[] remaining = CheckedIds().Where(x => x != id).ToArray();
+                await CallBackend("apply", "--enabled", String.Join(",", remaining));
+            }
+            Dictionary<string, object> result = await CallBackend("remove", "--mod", id);
+            string message = result.ContainsKey("message") ? result["message"].ToString() : "Removed.";
+            if (result.ContainsKey("status")) Render(result); else Render(await CallBackend("status"));
+            statusLabel.Text = message;
         }
         catch (Exception error) { ShowFailure(error); }
         finally { SetBusy(false, statusLabel.Text); }
