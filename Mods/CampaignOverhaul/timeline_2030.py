@@ -208,12 +208,15 @@ def attach(wait=30, end_year=END_YEAR, cutoff_year=None):
             if saved.get("attached") and saved.get("pid")==pid and saved.get("base")==module_base and rt.report_is_current(REPORT,pid):
                 verify_patches(handle,saved["patches"],"replacement")
                 return saved
+        attempt = 0
         while True:
             try:
-                base,blob=rt.text_section(handle,module_base)
+                base,blob=rt.text_section(handle,module_base,fresh=attempt>0)
                 plans,year_slot=discover(blob,base,end_year,cutoff_year)
+                if attempt>0: rt.seed_text_cache(module_base,base,blob)
                 break
             except (OSError,ValueError):
+                attempt += 1
                 if time.monotonic()>=deadline: raise
                 time.sleep(0.5)
         stop=cutoff_year or end_year+1

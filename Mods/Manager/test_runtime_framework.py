@@ -203,6 +203,44 @@ class HostTests(unittest.TestCase):
         self.assertEqual(result["session_state"], "ended-or-unavailable")
         verifier.assert_not_called()
 
+    def test_waits_for_unpacked_text_before_seeding_cache(self):
+        # Regression for 2026.12.10: Steam DRM may still be unpacking .text when runtime_host starts;
+        # polling must read live uncached bytes until unpacked, then seed the cache with the unpacked copy.
+        import struct
+        base = self.identity["base"]
+        text_base = base + 0x1000
+        encrypted = b"\x00" * 0x200
+        # Build a minimal unpacked .text containing Delphi method metadata for DoTurn and CheckEndOfGame.
+        def method_entry(name, addr):
+            enc = name.encode("ascii")
+            return struct.pack("<HI", 7 + len(enc), addr) + bytes([len(enc)]) + enc
+        unpacked = bytearray(0x200)
+        unpacked[0x20:0x20 + 13] = method_entry("DoTurn", text_base + 0x80)
+        unpacked[0x60:0x60 + 21] = method_entry("CheckEndOfGame", text_base + 0x100)
+        unpacked_bytes = bytes(unpacked)
+        reads = iter([encrypted, encrypted, unpacked_bytes])
+        read_calls = []
+
+        def fake_reader(pid, mod_base):
+            read_calls.append((pid, mod_base))
+            return text_base, next(reads)
+
+        seen_cached = []
+        def invoke(ident, settings, pid):
+            # Inside adapter attach, rt.text_section should return the seeded unpacked bytes from cache.
+            seen_cached.append(rt.text_section(0, base))
+            return {"attached": True, "pid": pid}
+
+        result = self.run_host(
+            invoke,
+            selected=("fair-ai",),
+            code_waiter=lambda pid, mod_base: rt.wait_unpacked_text(pid, mod_base, timeout=5.0, poll=0.0, text_reader=fake_reader),
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(read_calls), 3)
+        self.assertEqual(seen_cached, [(text_base, unpacked_bytes)])
+        self.assertIsNone(rt._TEXT_CACHE)
+
 
 class MetadataCacheTests(unittest.TestCase):
     def test_only_immutable_file_metadata_is_cached_and_changes_invalidate(self):

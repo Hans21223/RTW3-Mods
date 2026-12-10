@@ -237,8 +237,8 @@ def write_code_batch(handle, patches):
         K.VirtualProtectEx(handle, min_addr, span_size, previous.value, c.byref(ignored))
 
 
-def text_section(handle, base):
-    if _TEXT_CACHE is not None and base in _TEXT_CACHE:
+def text_section(handle, base, *, fresh=False):
+    if not fresh and _TEXT_CACHE is not None and base in _TEXT_CACHE:
         text_base, buf = _TEXT_CACHE[base]
         return text_base, bytes(buf)
     header = read(handle, base, 0x1000)
@@ -254,10 +254,46 @@ def text_section(handle, base):
         if name == b".text":
             text_base = base + rva
             raw = read(handle, text_base, size)
-            if _TEXT_CACHE is not None:
+            if not fresh and _TEXT_CACHE is not None:
                 _TEXT_CACHE[base] = (text_base, bytearray(raw))
             return text_base, raw
     raise ValueError("No game code section.")
+
+
+def seed_text_cache(base, text_base, raw):
+    """Populate the active session .text cache with already-verified unpacked bytes."""
+    if _TEXT_CACHE is not None:
+        _TEXT_CACHE[base] = (text_base, bytearray(raw))
+
+
+def wait_unpacked_text(pid, base, timeout=60.0, poll=0.1, *, text_reader=None):
+    """Poll live, uncached .text until Steam DRM has finished unpacking the game code."""
+    configure_api()
+    handle = K.OpenProcess(0x410, False, pid) if text_reader is None else 0
+    if text_reader is None and not handle:
+        raise win_error("Cannot inspect game code while waiting for startup")
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            try:
+                if text_reader is not None:
+                    text_base, blob = text_reader(pid, base)
+                else:
+                    text_base, blob = text_section(handle, base, fresh=True)
+                method_address(blob, text_base, "DoTurn")
+                method_address(blob, text_base, "CheckEndOfGame")
+                return text_base, blob
+            except (OSError, ValueError):
+                if text_reader is None:
+                    exit_code = w.DWORD()
+                    if K.GetExitCodeProcess(handle, c.byref(exit_code)) and exit_code.value != 259:
+                        raise ValueError("The game exited during startup. For the Steam version, check that Steam is signed in.")
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(poll)
+    finally:
+        if handle:
+            K.CloseHandle(handle)
 
 
 def method_address(blob, text_base, name):
@@ -319,7 +355,7 @@ def wait_for_game_code(handle, pid, deadline):
     while True:
         try:
             base, size = module_info(pid)
-            text_base, blob = text_section(handle, base)
+            text_base, blob = text_section(handle, base, fresh=True)
             blocks = turn_blocks(blob, text_base)
             return base, size, blocks
         except (OSError, ValueError):

@@ -189,13 +189,16 @@ def verify_hooks(identity, hooks, reader=None):
         rt.K.CloseHandle(handle)
 
 
-def run(selected, settings, pid, *, invoker=None, session_reader=None, verifier=None, report_path=None, clock=None):
+def run(selected, settings, pid, *, invoker=None, session_reader=None, verifier=None, report_path=None, clock=None, code_waiter=None):
     # Preflight settings and adapter ordering before any native write.
     ordered = registry.plan(selected, settings)
     invoker = invoker or registry.invoke
+    live_session = session_reader is None
     session_reader = session_reader or session
     verifier = verifier or verify_hooks
     clock = clock or time.perf_counter
+    if code_waiter is None and live_session:
+        code_waiter = rt.wait_unpacked_text
     report_path = REPORT if report_path is None else report_path
     start = clock()
     report = {"schema": 1, "framework_api": registry.API_VERSION, "ok": False, "state": "attaching",
@@ -214,7 +217,11 @@ def run(selected, settings, pid, *, invoker=None, session_reader=None, verifier=
     try:
         report["session"] = session_reader(pid)
         write_report(report_path, report)
+        # Wait for Steam DRM to finish unpacking .text on live uncached reads BEFORE enabling the .text cache.
+        unpacked = code_waiter(pid, report["session"]["base"]) if code_waiter is not None else None
         rt.set_text_cache(True)
+        if unpacked is not None:
+            rt.seed_text_cache(report["session"]["base"], unpacked[0], unpacked[1])
         if live_cheats is not None:
             live_cheats.set_session_cache(True)
         rt.write_code = ledger.write
