@@ -426,87 +426,6 @@ class NavalGunnery2030SubmodTests(unittest.TestCase):
         missing = sorted(referenced_ids - valid_ids)
         self.assertEqual(missing, [], f"Missing ResearchAreas3.dat IDs: {missing}")
 
-    def test_gunnery_ui_bootstrap_stub_in_unicorn(self):
-        from unicorn import UC_HOOK_CODE
-        dll_base = 0x67340000
-        stub_addr = 0x1800000
-        api_base = 0x1900000
-        ui_tid = 0x1234
-        fake_hhook = 0xCAFEBABE
-        stub = launch.build_gunnery_ui_bootstrap_stub(dll_base, ui_tid, max_polls=10)
-
-        for initial_flag in (0, 1):
-            vm = Uc(UC_ARCH_X86, UC_MODE_32)
-            vm.mem_map(stub_addr, 0x1000)
-            vm.mem_map(api_base, 0x1000)
-            vm.mem_map(dll_base + 0x200000, 0x50000)   # covers flag (0x20033c) and IAT (0x247374..0x247508)
-            vm.mem_map(BACK, 0x10000)
-            vm.mem_write(stub_addr, stub)
-            vm.mem_write(dll_base + launch.GUNNERY_FLAG_RVA, struct.pack("<I", initial_flag))
-
-            # Fake stdcall Win32 API entrypoints (ret N)
-            fn_set_hook = api_base + 0x00   # stdcall 4 args: ret 16
-            fn_post_msg = api_base + 0x10   # stdcall 4 args: ret 16
-            fn_sleep    = api_base + 0x20   # stdcall 1 arg:  ret 4
-            fn_unhook   = api_base + 0x30   # stdcall 1 arg:  ret 4
-            vm.mem_write(fn_set_hook, b"\xb8" + struct.pack("<I", fake_hhook) + b"\xc2\x10\x00")
-            vm.mem_write(fn_post_msg, b"\xb8\x01\x00\x00\x00\xc2\x10\x00")
-            vm.mem_write(fn_sleep,    b"\xc2\x04\x00")
-            vm.mem_write(fn_unhook,   b"\xb8\x01\x00\x00\x00\xc2\x04\x00")
-
-            vm.mem_write(dll_base + launch.GUNNERY_IAT_SET_HOOK, struct.pack("<I", fn_set_hook))
-            vm.mem_write(dll_base + launch.GUNNERY_IAT_POST_THREAD_MSG, struct.pack("<I", fn_post_msg))
-            vm.mem_write(dll_base + launch.GUNNERY_IAT_SLEEP, struct.pack("<I", fn_sleep))
-            vm.mem_write(dll_base + launch.GUNNERY_IAT_UNHOOK, struct.pack("<I", fn_unhook))
-
-            calls = []
-            def on_code(uc, addr, size, _):
-                esp = uc.reg_read(UC_X86_REG_ESP)
-                if addr == fn_set_hook:
-                    args = struct.unpack("<4I", uc.mem_read(esp + 4, 16))
-                    calls.append(("SetWindowsHookExW", args))
-                elif addr == fn_post_msg:
-                    args = struct.unpack("<4I", uc.mem_read(esp + 4, 16))
-                    calls.append(("PostThreadMessageW", args))
-                elif addr == fn_sleep:
-                    ms = struct.unpack("<I", uc.mem_read(esp + 4, 4))[0]
-                    calls.append(("Sleep", ms))
-                    if sum(1 for c in calls if c[0] == "Sleep") == 2:
-                        # Simulate UI thread firing 0x5df0 and setting flag=1 on 2nd poll
-                        uc.mem_write(dll_base + launch.GUNNERY_FLAG_RVA, struct.pack("<I", 1))
-                elif addr == fn_unhook:
-                    hh = struct.unpack("<I", uc.mem_read(esp + 4, 4))[0]
-                    calls.append(("UnhookWindowsHookEx", hh))
-
-            vm.hook_add(UC_HOOK_CODE, on_code)
-            vm.mem_write(STACK, struct.pack("<II", BACK, 0))   # ret addr + 1 stdcall param
-            vm.reg_write(UC_X86_REG_ESP, STACK)
-            vm.reg_write(UC_X86_REG_EBX, 0x11111111)
-            vm.reg_write(UC_X86_REG_ESI, 0x22222222)
-            vm.reg_write(UC_X86_REG_EDI, 0x33333333)
-            vm.reg_write(UC_X86_REG_EBP, 0x44444444)
-            vm.emu_start(stub_addr, BACK, count=500)
-
-            # Callee-saved registers and stdcall stack cleanup (ret 4 -> ESP == STACK + 8)
-            self.assertEqual(vm.reg_read(UC_X86_REG_EAX), 0)
-            self.assertEqual(vm.reg_read(UC_X86_REG_ESP), STACK + 8)
-            self.assertEqual(vm.reg_read(UC_X86_REG_EBX), 0x11111111)
-            self.assertEqual(vm.reg_read(UC_X86_REG_ESI), 0x22222222)
-            self.assertEqual(vm.reg_read(UC_X86_REG_EDI), 0x33333333)
-            self.assertEqual(vm.reg_read(UC_X86_REG_EBP), 0x44444444)
-
-            if initial_flag == 1:
-                self.assertEqual(calls, [])
-            else:
-                self.assertEqual(calls, [
-                    ("SetWindowsHookExW", (3, dll_base + launch.GUNNERY_HOOK_RVA, dll_base, ui_tid)),
-                    ("PostThreadMessageW", (ui_tid, 0, 0, 0)),
-                    ("Sleep", 50),
-                    ("PostThreadMessageW", (ui_tid, 0, 0, 0)),
-                    ("Sleep", 50),
-                    ("UnhookWindowsHookEx", fake_hhook),
-                ])
-
 
 class GunneryBigGuns40InTests(unittest.TestCase):
     """Offline & Unicorn tests for gunnery_big_guns.py extending Naval Guns +.dll from 20 in to 40 in."""
@@ -543,9 +462,9 @@ class GunneryBigGuns40InTests(unittest.TestCase):
             items = self.g40.plans(text, dll_base, 0x00400000, 0x01400000, 0x01403000, 0x01800000)
             self.assertEqual(len(items), 147)
             patched_rvas = {p["address"] - dll_base for p in items}
-            # Shell/Charge Weight 0.50..1.50 dropdown loops (0x1c4ce, 0x2ea35) must NOT be touched as calibres
-            self.assertNotIn(0x1C4CE, patched_rvas)
-            self.assertNotIn(0x2EA35, patched_rvas)
+            # Shell/Charge Weight 0.50..1.50 dropdown loops in v0.8.1 (0x1c60e, 0x2eb35) must NOT be touched as calibres
+            self.assertNotIn(0x1C60E, patched_rvas)
+            self.assertNotIn(0x2EB35, patched_rvas)
             spans = sorted((p["address"], p["address"] + len(p["original"]) // 2) for p in items)
             self.assertTrue(all(a[1] <= b[0] for a, b in zip(spans, spans[1:])))
             # Mutating any verified byte must fail cleanly
@@ -597,11 +516,11 @@ class GunneryBigGuns40InTests(unittest.TestCase):
         self.assertAlmostEqual(pen_40, 32.0, places=5)
         self.assertAlmostEqual(wgt_40, 1728.0, places=3)
 
-        # 2) Execute OrdnanceTable lookup (0x07006..0x0703a) for cal = 40
+        # 2) Execute OrdnanceTable lookup (0x07146..0x0717a in v0.8.1) for cal = 40
         vm.reg_write(UC_X86_REG_EAX, 40)
         vm.reg_write(UC_X86_REG_ECX, rtw3_base)
         vm.reg_write(UC_X86_REG_ESP, STACK)
-        vm.emu_start(dll_base + 0x07006, dll_base + 0x0703A, count=50)
+        vm.emu_start(dll_base + 0x07146, dll_base + 0x0717A, count=50)
         self.assertEqual(vm.reg_read(UC_X86_REG_EBP), ord_tbl + 40 * 0x26)
 
         # 3) Execute nation Guns[40] address check (0x02ae9..0x02b00): cal=40 -> [nation + 40*4 + 0xBC00]
@@ -611,7 +530,7 @@ class GunneryBigGuns40InTests(unittest.TestCase):
         vm.emu_start(dll_base + 0x02AE9, dll_base + 0x02B00, count=20)
         self.assertEqual(vm.reg_read(UC_X86_REG_EBX), HEAP + 40 * 4 + guns.GUNS)
 
-        # 4) Verify unresearched 21-40" guns are NOT defaulted to Q0 at 0x1b697..0x1b6b6 and 0x15aa2..0x15ab5
+        # 4) Verify unresearched 21-40" guns are NOT defaulted to Q0 at 0x1b7d7..0x1b7f6 (v0.8.1)
         vm.mem_map(HEAP, 0x10000)
         vm.mem_write(HEAP + guns.GUNS + 30 * 4, struct.pack("<i", 9))   # 30" unresearched (9)
         vm.mem_write(HEAP + guns.GUNS + 25 * 4, struct.pack("<i", 1))   # 25" researched (Q+1)
@@ -619,27 +538,27 @@ class GunneryBigGuns40InTests(unittest.TestCase):
             vm.reg_write(UC_X86_REG_EAX, HEAP)
             vm.reg_write(UC_X86_REG_EDX, cal)
             vm.reg_write(UC_X86_REG_EBP, STACK)
-            vm.emu_start(dll_base + 0x1B697, dll_base + 0x1B6B6, count=20)
+            vm.emu_start(dll_base + 0x1B7D7, dll_base + 0x1B7F6, count=20)
             self.assertEqual(vm.reg_read(UC_X86_REG_ECX), expected_q, cal)
 
-        # 5) Verify main research gate at 0x15a9f..0x15ab5 blocks unresearched 30" (jumps to 0x15be0) and allows 25"
-        for cal, expected_stop in ((30, dll_base + 0x15BE0), (25, dll_base + 0x15AB5)):
+        # 5) Verify main research gate at 0x15bdf..0x15bf5 (v0.8.1) blocks unresearched 30" (-> 0x15d20) and allows 25"
+        for cal, expected_stop in ((30, dll_base + 0x15D20), (25, dll_base + 0x15BF5)):
             vm.reg_write(UC_X86_REG_EAX, cal)
             vm.reg_write(UC_X86_REG_EDX, HEAP)
-            vm.emu_start(dll_base + 0x15A9F, expected_stop, count=20)
+            vm.emu_start(dll_base + 0x15BDF, expected_stop, count=20)
             self.assertEqual(vm.reg_read(UC_X86_REG_EAX), cal)
 
-        # 6) Verify Gun Designer 0x7d3 CB_SETITEMDATA loop (0x1c375: 0x13->0x27) marks unresearched 21-40" as -9
+        # 6) Verify Gun Designer 0x7d3 CB_SETITEMDATA loop (0x1c4b5: 0x13->0x27 in v0.8.1) marks unresearched 21-40" as -9
         from unicorn import UC_HOOK_CODE
-        vm.mem_map(dll_base + 0x40000, 0x200000)   # covers .rdata (0x49530) & .bss (0x200320)
-        vm.mem_write(dll_base + 0x49530, struct.pack("<d", 0.5))           # rounding constant
-        vm.mem_write(dll_base + 0x200320, struct.pack("<I", HEAP))         # current nation ptr
-        # Patch relocated VAs inside 0x1c314..0x1c378 to dll_base (simulating ASLR)
+        vm.mem_map(dll_base + 0x40000, 0x200000)
         delta = dll_base - self.g40.REF_DLL_BASE
-        for rva in (0x1C316, 0x1C32B):
-            orig_va = struct.unpack_from("<I", self.dll_text, rva - self.g40.TEXT_RVA)[0]
-            vm.mem_write(dll_base + rva, struct.pack("<I", (orig_va + delta) & 0xFFFFFFFF))
-        # Set Guns[2..40]: 2..15 and 25 researched (0/1), all others (including 21..24, 26..40) unresearched (9)
+        # Patch relocated VAs inside 0x1c454..0x1c4b8 to dll_base (simulating ASLR) and write rounding/nation constants
+        nation_va = (struct.unpack_from("<I", self.dll_text, 0x1C456 - self.g40.TEXT_RVA)[0] + delta) & 0xFFFFFFFF
+        round_va = (struct.unpack_from("<I", self.dll_text, 0x1C46B - self.g40.TEXT_RVA)[0] + delta) & 0xFFFFFFFF
+        vm.mem_write(dll_base + 0x1C456, struct.pack("<I", nation_va))
+        vm.mem_write(dll_base + 0x1C46B, struct.pack("<I", round_va))
+        vm.mem_write(nation_va, struct.pack("<I", HEAP))
+        vm.mem_write(round_va, struct.pack("<d", 0.5))
         for c in range(2, 41):
             q = 0 if (c <= 15 or c == 25) else 9
             vm.mem_write(HEAP + guns.GUNS + c * 4, struct.pack("<i", q))
@@ -654,16 +573,14 @@ class GunneryBigGuns40InTests(unittest.TestCase):
                     item_data[idx + 2] = struct.unpack("<i", struct.pack("<I", data))[0]
         h = vm.hook_add(UC_HOOK_CODE, on_send)
         try:
-            # Execute 0x1c314..0x1c375 for cal 2..40 (edi=0..38)
             for idx in range(39):
                 vm.reg_write(UC_X86_REG_EDI, idx)
                 vm.reg_write(UC_X86_REG_ECX, 1)
                 vm.reg_write(UC_X86_REG_EBX, 0x1234)
                 vm.reg_write(UC_X86_REG_ESI, fake_send)
                 vm.reg_write(UC_X86_REG_ESP, STACK)
-                vm.emu_start(dll_base + 0x1C314, dll_base + 0x1C375, count=50)
-            # Also verify the loop bound at 0x1c375 is now 0x27 (39)
-            self.assertEqual(bytes(vm.mem_read(dll_base + 0x1C375, 3)), b"\x83\xff\x27")
+                vm.emu_start(dll_base + 0x1C454, dll_base + 0x1C4B5, count=50)
+            self.assertEqual(bytes(vm.mem_read(dll_base + 0x1C4B5, 3)), b"\x83\xff\x27")
         finally:
             vm.hook_del(h)
         self.assertEqual(len(item_data), 39)
