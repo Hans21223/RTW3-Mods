@@ -132,8 +132,28 @@ def runtime_settings(runtime_mods):
             for mod in runtime_mods for entry in runtime_entries(mod)}
 
 
-def read_manifest(folder, *, allow_dll_loader=False):
+def loader_targets(manifest):
+    """Targets of a manifest that go to the RTW3Loader (version.dll, RTW3Loader/mods/*.dll, RTW3Loader/*.ini)."""
+    files = manifest.get("files", [])
+    targets = [item.get("target") for item in files if isinstance(item, dict)] if isinstance(files, list) else []
+    return [t for t in targets if isinstance(t, str) and (is_dll_loader_target(t) or is_loader_config_target(t))]
+
+
+def read_manifest(folder, *, allow_dll_loader=False, external=False):
+    """external=True is for packages dropped into the Library by hand (RTW3Loader-style): a missing kind or empty
+    description is filled in, and one that targets loader files without its own dll_loader approval is listed with
+    needs_approval=True (it cannot be enabled until the player approves it)."""
     manifest = json.loads((folder / "mod.json").read_text(encoding="utf-8-sig"))
+    needs_approval = False
+    if external and isinstance(manifest, dict):
+        if not manifest.get("kind"):
+            manifest["kind"] = "data"
+        if not isinstance(manifest.get("description"), str) or not manifest["description"].strip():
+            listed = loader_targets(manifest) or [i.get("target") for i in manifest.get("files", []) if isinstance(i, dict)]
+            manifest["description"] = f"Library mod {folder.name}" + (": " + ", ".join(map(str, listed[:4])) + "." if listed else ".")
+        if loader_targets(manifest) and manifest.get("dll_loader") is not True:
+            needs_approval = allow_dll_loader
+            manifest["dll_loader"] = True      # validated as a loader package; enabling still needs approval
     if manifest.get("schema") != 1:
         raise ValueError("Unsupported mod manifest schema.")
     ident = manifest.get("id", "")
@@ -178,7 +198,25 @@ def read_manifest(folder, *, allow_dll_loader=False):
             if runtime["adapter"] == "calendar-days" and not manifest.get("experimental"):
                 raise ValueError("The calendar runtime mod must be marked experimental.")
     manifest["folder"] = str(folder)
+    if needs_approval:
+        manifest["needs_approval"] = True
+        manifest["dll_loader"] = False
+        manifest["description"] += " (Needs approval: it installs RTW3Loader files that run native code.)"
     return manifest
+
+
+def approve_mod(ident):
+    """The player confirmed a Library mod's RTW3Loader files: record it in its mod.json."""
+    with operation_lock():
+        mods, _ = catalog()
+        if ident not in mods:
+            raise ValueError("Select a mod to approve.")
+        folder = Path(mods[ident]["folder"])
+        raw = json.loads((folder / "mod.json").read_text(encoding="utf-8-sig"))
+        if mods[ident].get("needs_approval"):
+            raw["dll_loader"] = True
+            write_json(folder / "mod.json", raw)
+    return {"ok": True, "message": f"Approved {mods[ident]['name']}.", "status": status()}
 
 
 def catalog():
@@ -188,7 +226,7 @@ def catalog():
         if not folder.is_dir() or folder.name.startswith("."):
             continue
         try:
-            mod = read_manifest(folder, allow_dll_loader=True)
+            mod = read_manifest(folder, allow_dll_loader=True, external=True)
             if mod["id"] in valid:
                 raise ValueError("Duplicate mod ID.")
             valid[mod["id"]] = mod
@@ -271,6 +309,8 @@ def resolve_plan(enabled):
         if ident not in mods:
             raise ValueError(f"Selected mod is missing or invalid: {ident}")
         mod = mods[ident]
+        if mod.get("needs_approval"):
+            raise DllConfirmationRequired([mod["name"]], loader_targets(mod))
         missing = set(mod.get("requires", [])) - selected
         if missing:
             raise ValueError(f"{mod['name']} requires: {', '.join(sorted(missing))}")
@@ -689,7 +729,7 @@ def runtime_info(diagnose=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("bootstrap", "status", "runtime-plan", "runtime-diagnostics", "apply", "stage-runtime", "verify", "import", "add", "remove", "export", "launch", "cheats-list", "cheats-inspect", "cheats-edit", "live-list", "live-inspect", "live-progress", "live-edit", "decision-list", "decision-status", "decision-apply", "advanced-inspect", "advanced-edit", "sub-library", "sub-evaluate", "sub-save", "sub-inspect", "sub-apply", "sub-live-prepare"))
+    parser.add_argument("command", choices=("bootstrap", "status", "runtime-plan", "runtime-diagnostics", "apply", "stage-runtime", "verify", "import", "add", "approve", "remove", "export", "launch", "cheats-list", "cheats-inspect", "cheats-edit", "live-list", "live-inspect", "live-progress", "live-edit", "decision-list", "decision-status", "decision-apply", "advanced-inspect", "advanced-edit", "sub-library", "sub-evaluate", "sub-save", "sub-inspect", "sub-apply", "sub-live-prepare"))
     parser.add_argument("--blueprint-id")
     parser.add_argument("--revision",type=int)
     parser.add_argument("--sub-index",type=int)
@@ -787,6 +827,10 @@ def main():
             if not args.path:
                 raise ValueError("Choose a mod ZIP, folder or file.")
             result = add_package(args.path.resolve(), allow_dll_loader=args.allow_dll_loader)
+        elif args.command == "approve":
+            if not args.mod:
+                raise ValueError("Select a mod to approve.")
+            result = approve_mod(args.mod)
         elif args.command == "remove":
             if not args.mod:
                 raise ValueError("Select a mod to remove.")

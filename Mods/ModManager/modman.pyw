@@ -154,8 +154,12 @@ def gui(hidden=False):
         threading.Thread(target=worker, daemon=True).start()
         win.after(100, poll)
 
-    def apply(want, message):
-        busy(message, lambda: loader("apply", "--enabled", ",".join(want)),
+    def apply(want, message, approve=()):
+        def work():
+            for ident in approve:
+                loader("approve", "--mod", ident)
+            return loader("apply", "--enabled", ",".join(want))
+        busy(message, work,
              lambda answer: (show(answer), status.configure(text=answer["message"])))
 
     def toggle():
@@ -164,9 +168,20 @@ def gui(hidden=False):
         m = selected()
         if m["id"] in enabled:
             apply([i for i in enabled if i != m["id"]], f"Turning off {m['name']}...")
-        elif not m.get("experimental") or messagebox.askyesno("Experimental mod", f"{m['name']} is experimental. "
+            return
+        if m.get("experimental") and not messagebox.askyesno("Experimental mod", f"{m['name']} is experimental. "
                 "Play it in a separate test campaign and keep copies of saves you care about.\n\nTurn it on?"):
-            apply(enabled + [m["id"]], f"Turning on {m['name']}...")
+            return
+        approve = ()
+        if m.get("needs_approval"):
+            files = "\n  - ".join(m.get("targets") or ["RTW3Loader files"])
+            if not messagebox.askyesno("External DLL mod", f"{m['name']} installs RTW3Loader files that execute native "
+                    f"code in Rule the Waves 3:\n  - {files}\n\nOnly allow mods from sources you trust. Approve and turn it on?",
+                    icon="warning", default="no"):
+                status["text"] = f"Not approved: {m['name']} stays off."
+                return
+            approve = (m["id"],)
+        apply(enabled + [m["id"]], f"Turning on {m['name']}...", approve)
 
     def disable_all():
         if enabled and messagebox.askyesno("Disable all", "Turn every mod off and put the game's original files back?"):
@@ -249,6 +264,10 @@ def gui(hidden=False):
     def started(answer):
         show(answer)
         status["text"] = "Double-click a mod to turn it on or off. Close the game first."
+        skipped = (answer.get("status", answer)).get("invalid_mods") or []
+        if skipped:
+            status["text"] = (f"{len(skipped)} Library folder(s) skipped. First: {skipped[0]['folder']}: "
+                              f"{skipped[0]['error']}")[:300]
         if hidden:
             print(f"selftest ok: {box.size()} mods listed, {len(enabled)} on")
             return win.destroy()

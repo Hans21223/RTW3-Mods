@@ -467,6 +467,36 @@ class LoaderTests(unittest.TestCase):
             loader.add_package(bad, allow_dll_loader=True)
         self.assertFalse((self.library / "bad-dll").exists())
 
+    def test_hand_dropped_library_folders_are_listed_and_dlls_need_approval(self):
+        for ident, name, reqs, src, target, payload in (
+            ("rtw3loader", "RTW3Loader", [], "version.dll", "version.dll", b"MZ-l"),
+            ("gunnery", "Gunnery", ["rtw3loader"], "g.dll", "RTW3Loader/mods/g.dll", b"MZ-g")):
+            folder = self.library / ident
+            (folder / "Files").mkdir(parents=True)
+            (folder / "Files" / src).write_bytes(payload)
+            loader.write_json(folder / "mod.json", {"schema": 1, "id": ident, "name": name, "version": "1", "description": "",
+                "requires": reqs, "conflicts": [], "files": [{"source": f"Files/{src}", "target": target}]})
+        bad = self.library / "bad-one"
+        (bad / "Files").mkdir(parents=True); (bad / "Files" / "e.dll").write_bytes(b"MZ")
+        loader.write_json(bad / "mod.json", {"schema": 1, "id": "bad-one", "name": "Bad", "version": "1", "description": "x",
+            "kind": "data", "files": [{"source": "Files/e.dll", "target": "Data/e.dll"}]})
+        mods, invalid = loader.catalog()
+        self.assertEqual(set(mods), {"rtw3loader", "gunnery"})
+        self.assertTrue(all(m["needs_approval"] and m["kind"] == "data" and m["description"] for m in mods.values()))
+        self.assertEqual([i["folder"] for i in invalid], ["bad-one"])
+        self.assertIn("Unsupported content", invalid[0]["error"])
+        self.assertTrue(all(row["needs_approval"] for row in loader.status()["mods"]))
+        with self.assertRaises(loader.DllConfirmationRequired):
+            loader.apply(["rtw3loader", "gunnery"])
+        self.assertFalse((self.game / "version.dll").exists())
+        for ident in mods:
+            loader.approve_mod(ident)
+        self.assertFalse(any(m.get("needs_approval") for m in loader.catalog()[0].values()))
+        loader.apply(["rtw3loader", "gunnery"])
+        self.assertEqual((self.game / "RTW3Loader/mods/g.dll").read_bytes(), b"MZ-g")
+        loader.apply([])
+        self.assertFalse((self.game / "version.dll").exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

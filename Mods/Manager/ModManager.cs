@@ -463,7 +463,9 @@ internal sealed class ManagerWindow : Form
         if (mods.Items.Count > 0) mods.Items[0].Selected = true;
         bool running = ((ArrayList)response["running"]).Count > 0;
         int invalid = ((ArrayList)response["invalid_mods"]).Count;
-        statusLabel.Text = running ? "Game is running. Close RTW3 before changing mods." : invalid > 0 ? invalid + " invalid package(s). Check mod.json and refresh." : "Ready. Select your mods, then Apply or Play.";
+        string skippedWhy = "";
+        if (invalid > 0) { Dictionary<string, object> first = (Dictionary<string, object>)((ArrayList)response["invalid_mods"])[0]; skippedWhy = " First: " + first["folder"] + ": " + first["error"]; }
+        statusLabel.Text = running ? "Game is running. Close RTW3 before changing mods." : invalid > 0 ? invalid + " Library folder(s) skipped." + skippedWhy : "Ready. Select your mods, then Apply or Play.";
         if (response.ContainsKey("runtime_restart_required") && (bool)response["runtime_restart_required"])
             statusLabel.Text = "New runtime mods are selected for next launch. Save and close RTW3, then press Play with mods.";
         SetSelectionSummary(); UpdateDetails();
@@ -536,8 +538,32 @@ internal sealed class ManagerWindow : Form
         return MessageBox.Show(this, warning.ToString(), "Experimental mods", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
     }
 
+    private async Task<bool> EnsureApproved()
+    {
+        List<Dictionary<string, object>> pendingMods = mods.Items.Cast<ListViewItem>().Where(item => item.Checked)
+            .Select(item => (Dictionary<string, object>)item.Tag)
+            .Where(mod => mod.ContainsKey("needs_approval") && mod["needs_approval"] is bool && (bool)mod["needs_approval"]).ToList();
+        if (pendingMods.Count == 0) return true;
+        StringBuilder prompt = new StringBuilder("These Library mods install RTW3Loader files (DLLs) that execute native code in Rule the Waves 3:\n");
+        foreach (Dictionary<string, object> mod in pendingMods)
+        {
+            prompt.AppendLine("\n" + mod["name"]);
+            foreach (object target in (ArrayList)mod["targets"]) prompt.AppendLine("  - " + target);
+        }
+        prompt.Append("\nOnly allow mods from sources you trust. Approve them?");
+        if (MessageBox.Show(this, prompt.ToString(), "External DLL mod", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+        {
+            statusLabel.Text = "Not approved: external DLL mods stay off.";
+            return false;
+        }
+        foreach (Dictionary<string, object> mod in pendingMods) await CallBackend("approve", "--mod", mod["id"].ToString());
+        return true;
+    }
+
     private async Task ApplySelection()
     {
+        try { if (!await EnsureApproved()) return; }
+        catch (Exception error) { ShowFailure(error); return; }
         await RunOperation("apply", "--enabled", String.Join(",", CheckedIds()));
     }
 
@@ -564,6 +590,8 @@ internal sealed class ManagerWindow : Form
     private async Task Play()
     {
         if (busy || liveEditor.IsBusy || saveEditor.IsBusy || advancedEditor.IsBusy || !ConfirmExperimental()) return;
+        try { if (!await EnsureApproved()) return; }
+        catch (Exception error) { ShowFailure(error); return; }
         string selected = String.Join(",", CheckedIds());
         SetBusy(true, "Applying mods, then starting the game through Steam...");
         try
