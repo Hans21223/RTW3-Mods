@@ -36,7 +36,7 @@ import weekly_runtime as rt
 from hull_rules import patch
 
 REPORT = Path(__file__).with_name("super_superfiring_report.json")
-ADAPTER_VERSION = 4
+ADAPTER_VERSION = 5
 ALLOC_SIZE = 0x2000
 BASE = 0x301000
 LETTERS = {"B": ("A", "Forward super-superfiring"), "X": ("Y", "Aft super-superfiring")}   # copy: (spacing from, name)
@@ -62,6 +62,7 @@ NATIVE = dict(
     is_cl_turret=(0x950FE0, "0fb7400883c0bf66"),
     is_cl_torp1=(0x952694, "0fb74008663dff00"),
     is_cl_torp2=(0x95270C, "0fb740086683e830"),
+    orig_turret=(0x94934C, "53565755518bea8bf8"),  # GetOrigTurret(design, pos) -> TTurret* (searches design+0xB67)
 )
 DESIGNER_LOAD = (0x5B8DF6, "a1", "8b00")           # AddPositionItem: mov eax, [designer variable]; mov eax, [eax]
 TURRET_CLASS_LOAD = (0x5CC9C1, "a1", "e8")         # bnAddTurretClick: mov eax, [TTurret class]; call TObject.Create
@@ -75,14 +76,19 @@ SITES = (   # (name, site, context start, context bytes): the hooked instruction
     ("topside_load", 0x94A127, 0x94A11F, "e818259cff8b45088b4508ff70e0"),  # GetTopsideLoad nested turret scorer
     ("topside_cap", 0x94C597, 0x94C595, "8bd8891c24db0424db2d"),           # GetTopsidePoints after V -10% check
     ("ai_adopt", 0x7B6AAD, 0x7B6AA6, "8bc88b55e88bc7e84288fcff8b45"),      # AIDesignShip: 1st AdjustAIDesignWeights
+    ("rebuild_diff_hi", 0x5E3C3F, 0x5E3C35, "0fb757088b866c0e0000e8085736008945f0"),   # rebuild diff-cal (>6"/10")
+    ("rebuild_diff_lo", 0x5E3D82, 0x5E3D78, "0fb757088b866c0e0000e8c55536008945f0"),   # rebuild diff-cal (<=6"/10")
+    ("rebuild_same", 0x5E3F29, 0x5E3F1F, "0fb757088b866c0e0000e81e5436008945f0"),      # rebuild same-calibre
+    ("rebuild_changed", 0x94939C, 0x949396, "0fb756088bc3e8abffffff85c0"),             # IsTurretChanged
 )
-REPLACED = dict(list_B=5, list_X=5, place=12, label=5, weight=5, crowd=5, topside_load=6, topside_cap=6, ai_adopt=5)
+REPLACED = dict(list_B=5, list_X=5, place=12, label=5, weight=5, crowd=5, topside_load=6, topside_cap=6, ai_adopt=5,
+                rebuild_diff_hi=5, rebuild_diff_lo=5, rebuild_same=5, rebuild_changed=5)
 JUMPS = ("place", "weight", "topside_load", "topside_cap")           # replaced by a jump; the rest are calls
 
 # Designer / TShipDesign / TTurret field offsets
 DESIGN, NATION = 0xE6C, 0xC63                                        # TfmShipDesigner fields
 TONS, CALIBRE, GUNS_DP, TURRETS, TORPS = 0x2C, 0x6D, 0x85, 0x9A, 0x9E
-SHIP_TYPE, WEIGHT_LEFT, DESIGN_YEAR = 0x9D3, 0xB20, 0xB28
+SHIP_TYPE, WEIGHT_LEFT, DESIGN_YEAR, ORIG_TURRETS = 0x9D3, 0xB20, 0xB28, 0xB67
 ITEMS, POSITIONS = 0x2D8, 0x44C                                      # TdlgAddTurret.lbPosition
 GUNS, CODE, ANGLE, DISTANCE, WEIGHT = 4, 8, 0xA, 0xE, 0x17          # TTurret fields
 
@@ -613,6 +619,48 @@ def ai_adopt_thunk(address, info, crowd_addr):
     return c.finish()
 
 
+def orig_turret_thunk(address, info, turret_reg):
+    """Replaces GetOrigTurret(EAX design, DX pos) in rebuild validation / IsTurretChanged: for B and X turrets,
+    matches the k-th B/X in design->Turrets against the k-th B/X in design->OrigTurrets (+0xB67), returning NULL
+    if the original ship had fewer copies (catching illegal additions while allowing B=3, BB=2 rebuilds)."""
+    from campaign_security import Code
+    c = Code(address)
+    c.emit(b"\x66\x83\xfa" + bytes([ord("B")])); c.branch(b"\x0f\x84", "match")
+    c.emit(b"\x66\x83\xfa" + bytes([ord("X")])); c.branch(b"\x0f\x84", "match")
+    c.branch(b"\xe9", info["orig_turret"])
+    c.mark("match")
+    c.emit(b"\x53\x56\x57\x55")                                        # push ebx, esi, edi, ebp
+    c.emit(b"\x8b\xdf" if turret_reg == "edi" else b"\x8b\xde")        # EBX = current turret
+    c.emit(b"\x8b\xf8\x0f\xb7\xea")                                    # EDI = design, EBP = pos
+    c.emit(b"\x8b\x87"); c.u32(TURRETS); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", "fallback")
+    c.emit(b"\x8b\x48\x08\x8b\x70\x04\x33\xd2\x57\x33\xff")            # ECX=cnt, ESI=items, EDX=rank, push EDI, EDI=0
+    c.mark("rank_loop")
+    c.emit(b"\x3b\xf9"); c.branch(b"\x0f\x8d", "not_in_list")
+    c.emit(b"\x8b\x04\xbe\x47\x3b\xc3"); c.branch(b"\x0f\x84", "rank_found")
+    c.emit(b"\x66\x39\x68" + bytes([CODE])); c.branch(b"\x0f\x85", "rank_loop")
+    c.emit(b"\x42"); c.branch(b"\xe9", "rank_loop")
+    c.mark("not_in_list")
+    c.emit(b"\x5f"); c.branch(b"\xe9", "fallback")
+    c.mark("rank_found")
+    c.emit(b"\x5f")                                                    # pop EDI (design)
+    c.emit(b"\x8b\x87"); c.u32(ORIG_TURRETS); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", "ret_null")
+    c.emit(b"\x8b\x48\x08\x8b\x70\x04\x33\xdb")                        # ECX=orig_cnt, ESI=orig_items, EBX=0
+    c.mark("orig_loop")
+    c.emit(b"\x3b\xd9"); c.branch(b"\x0f\x8d", "ret_null")
+    c.emit(b"\x8b\x04\x9e\x43")                                        # EAX = orig_items[EBX++]
+    c.emit(b"\x66\x39\x68" + bytes([CODE])); c.branch(b"\x0f\x85", "orig_loop")
+    c.emit(b"\x85\xd2"); c.branch(b"\x0f\x84", "ret_eax")
+    c.emit(b"\x4a"); c.branch(b"\xe9", "orig_loop")
+    c.mark("ret_null")
+    c.emit(b"\x33\xc0")
+    c.mark("ret_eax")
+    c.emit(b"\x5d\x5f\x5e\x5b\xc3")
+    c.mark("fallback")
+    c.emit(b"\x8b\xc7\x8b\xd5\x5d\x5f\x5e\x5b")
+    c.branch(b"\xe9", info["orig_turret"])
+    return c.finish()
+
+
 def build(allocation, info):
     texts, data = literals(allocation)
     sites = info["sites"]
@@ -626,6 +674,8 @@ def build(allocation, info):
         topside_load=allocation+0xE00,
         topside_cap=allocation+0x1100,
         ai_adopt=allocation+0x1300,
+        rebuild_edi=allocation+0x1E00,
+        rebuild_esi=allocation+0x1F00,
     )
     code = dict(
         list_B=list_thunk(at["list_B"], info, "B", texts),
@@ -637,20 +687,29 @@ def build(allocation, info):
         topside_load=topside_load_thunk(at["topside_load"], info, texts, sites["topside_load"]+REPLACED["topside_load"]),
         topside_cap=topside_cap_thunk(at["topside_cap"], sites["topside_cap"]+REPLACED["topside_cap"]),
         ai_adopt=ai_adopt_thunk(at["ai_adopt"], info, at["crowd"]),
+        rebuild_edi=orig_turret_thunk(at["rebuild_edi"], info, "edi"),
+        rebuild_esi=orig_turret_thunk(at["rebuild_esi"], info, "esi"),
     )
     room = dict(
         list_B=0x180, list_X=0x180, place=0x100, label=0x200, weight=0x200,
         crowd=0x100, topside_load=0x300, topside_cap=0x200, ai_adopt=0xB00,
+        rebuild_edi=0x100, rebuild_esi=0x100,
     )
     if len(data) > 0x500 or any(len(code[k]) > room[k] for k in code):
         raise ValueError("Super-superfiring code exceeds its reservation.")
     blocks = [dict(name="Super-superfiring: texts", address=allocation, bytes=data.hex())]
     blocks += [dict(name="Super-superfiring: "+k, address=at[k], bytes=v.hex()) for k, v in code.items()]
+    target_for = {
+        "rebuild_diff_hi": at["rebuild_edi"],
+        "rebuild_diff_lo": at["rebuild_edi"],
+        "rebuild_same": at["rebuild_edi"],
+        "rebuild_changed": at["rebuild_esi"],
+    }
     plans = []
     for name, site, _, _ in SITES:
         original = bytes.fromhex(info["originals"][name])
         opcode = b"\xe9" if name in JUMPS else b"\xe8"
-        jump = opcode+struct.pack("<i", at[name]-sites[name]-5)
+        jump = opcode+struct.pack("<i", target_for.get(name, at.get(name))-sites[name]-5)
         plans.append(patch("Super-superfiring: "+name, sites[name], original, jump+b"\x90"*(len(original)-5)))
     return blocks, plans
 

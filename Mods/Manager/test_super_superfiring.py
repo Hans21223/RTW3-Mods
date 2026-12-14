@@ -17,6 +17,7 @@ import super_superfiring as feature
 CODE, STUBS, DATA, STACK = 0x100000, 0x200000, 0x300000, 0x400000
 DESIGNER, DESIGN, NATION = DATA+0x100, DATA+0x2000, DATA+0x1800
 LIST, ITEMS, TORP_LIST, TORP_ITEMS = DATA+0x3000, DATA+0x3100, DATA+0x3400, DATA+0x3500
+ORIG_LIST, ORIG_ITEMS, ORIG_TURRETS_MEM = DATA+0x3800, DATA+0x3900, DATA+0x7800
 DIALOG, LISTBOX, STRINGS, VMT = DATA+0x4000, DATA+0x5000, DATA+0x6000, DATA+0x6100
 TURRETS, TORPS_MEM, NEW_TURRETS, TEXT = DATA+0x7000, DATA+0x8000, DATA+0x8800, DATA+0x9000
 TURRET_CLASS_PTR = DATA+0x90
@@ -44,6 +45,7 @@ INFO = dict(
     is_cl_turret=STUBS+0x130,
     is_cl_torp1=STUBS+0x140,
     is_cl_torp2=STUBS+0x150,
+    orig_turret=STUBS+0x160,
     designer=DATA,
     turret_class=TURRET_CLASS_PTR,
 )
@@ -65,8 +67,10 @@ class SuperSuperfiringTests(unittest.TestCase):
         self.put(DESIGNER+feature.NATION, NATION)
         self.put(DESIGN+feature.TURRETS, LIST)
         self.put(DESIGN+feature.TORPS, TORP_LIST)
+        self.put(DESIGN+feature.ORIG_TURRETS, ORIG_LIST)
         self.put(LIST+4, ITEMS); self.put(LIST+8, 0)
         self.put(TORP_LIST+4, TORP_ITEMS); self.put(TORP_LIST+8, 0)
+        self.put(ORIG_LIST+4, ORIG_ITEMS); self.put(ORIG_LIST+8, 0)
         self.put(DIALOG+feature.POSITIONS, LISTBOX); self.put(LISTBOX+feature.ITEMS, STRINGS)
         self.put(STRINGS, VMT); self.put(VMT+0x3C, ITEMS_ADD)
         self.calls = []
@@ -165,6 +169,18 @@ class SuperSuperfiringTests(unittest.TestCase):
         elif address == INFO["obj_free"]:
             self.freed.append(eax)
             self.calls.append(("obj_free", eax))
+        elif address == INFO["orig_turret"]:
+            self.calls.append(("native_orig_turret", eax, chr(edx & 0xFFFF)))
+            lst = self.get(eax+feature.ORIG_TURRETS)
+            found = 0
+            if lst:
+                cnt, items = self.get(lst+8), self.get(lst+4)
+                for i in range(cnt):
+                    t = self.get(items+4*i)
+                    if self.get_u16(t+feature.CODE) == (edx & 0xFFFF):
+                        found = t
+                        break
+            vm.reg_write(UC_X86_REG_EAX, found)
         else:
             return
         for r in (UC_X86_REG_ECX, UC_X86_REG_EDX):
@@ -196,6 +212,18 @@ class SuperSuperfiringTests(unittest.TestCase):
             self.put(t+feature.CODE, ord("C"), 2)
             self.put(TORP_ITEMS+4*i, t)
         self.put(TORP_LIST+8, count)
+
+    def orig_turrets(self, *specs):
+        out = []
+        for i, spec in enumerate(specs):
+            letter, guns = (spec, 2) if isinstance(spec, str) else spec
+            turret = ORIG_TURRETS_MEM+0x40*i; out.append(turret)
+            self.vm.mem_write(turret, bytes(0x40))
+            self.put(turret+feature.CODE, ord(letter), 2)
+            self.put(turret+feature.GUNS, guns)
+            self.put(ORIG_ITEMS+4*i, turret)
+        self.put(ORIG_LIST+8, len(specs))
+        return out
 
     def emulate(self, start, stop, **registers):
         regs = dict(EAX=0, EBX=0x1111, ECX=0, EDX=0, ESI=0x2222, EDI=0x3333, EBP=FRAME, ESP=STACK+0x8000)
@@ -463,6 +491,57 @@ class SuperSuperfiringTests(unittest.TestCase):
         self.assertEqual(len(res), 5)
         self.assertEqual(len(self.freed), 0)
 
+    def test_rebuild_matches_kth_super_superfiring_turret_against_original(self):
+        edi_at, esi_at = CODE+0x2800, CODE+0x2A00
+        code_edi = feature.orig_turret_thunk(edi_at, INFO, "edi")
+        code_esi = feature.orig_turret_thunk(esi_at, INFO, "esi")
+
+        def lookup(turret, reg="edi"):
+            pos = self.get_u16(turret+feature.CODE)
+            self.calls = []
+            if reg == "edi":
+                self.call(code_edi, at=edi_at, EAX=DESIGN, EDX=pos, EDI=turret, ESI=0x2222, EBX=0x1111)
+                self.assertEqual([self.reg(r) for r in (UC_X86_REG_EBX, UC_X86_REG_ESI, UC_X86_REG_EDI, UC_X86_REG_EBP)],
+                                 [0x1111, 0x2222, turret, FRAME])
+            else:
+                self.call(code_esi, at=esi_at, EAX=DESIGN, EDX=pos, ESI=turret, EDI=0x3333, EBX=0x1111)
+                self.assertEqual([self.reg(r) for r in (UC_X86_REG_EBX, UC_X86_REG_ESI, UC_X86_REG_EDI, UC_X86_REG_EBP)],
+                                 [0x1111, turret, 0x3333, FRAME])
+            return self.reg(UC_X86_REG_EAX)
+
+        # Case 1 (Larc's BB Francesco Caracciolo): B=3, BB=2 rebuilt as B=3, BB=2 -> legal!
+        oa, ob1, ob2, ox1, ox2, oy = self.orig_turrets(("A", 3), ("B", 3), ("B", 2), ("X", 3), ("X", 2), ("Y", 3))
+        a, b1, b2, x1, x2, y = self.turrets(
+            ("A", 3, 5000, 0), ("B", 3, 3500, 0), ("B", 2, 2000, 0),
+            ("X", 3, 3500, 180), ("X", 2, 2000, 180), ("Y", 3, 5000, 180),
+        )
+        for reg in ("edi", "esi"):
+            self.assertEqual(lookup(b1, reg), ob1)
+            self.assertEqual(lookup(b2, reg), ob2)
+            self.assertEqual(self.get(lookup(b2, reg)+feature.GUNS), 2)
+            self.assertEqual(lookup(x1, reg), ox1)
+            self.assertEqual(lookup(x2, reg), ox2)
+            # Non-B/X delegates to native orig_turret
+            self.assertEqual(lookup(a, reg), oa)
+            self.assertEqual(self.calls, [("native_orig_turret", DESIGN, "A")])
+
+        # Case 2: B=3, BB=2 -> BB=3 (illegal gun-count change on BB) -> still matches orig BB (2 guns != 3)
+        self.put(b2+feature.GUNS, 3)
+        matched = lookup(b2, "edi")
+        self.assertEqual(matched, ob2)
+        self.assertNotEqual(self.get(matched+feature.GUNS), self.get(b2+feature.GUNS))
+
+        # Case 3: Removing BB (B=3, BB=2 -> B=3) -> legal!
+        a, b1 = self.turrets(("A", 3, 5000, 0), ("B", 3, 3500, 0))
+        self.assertEqual(lookup(b1, "edi"), ob1)
+
+        # Case 4: Illegally adding a new BB on same-calibre rebuild (orig only had B=3, rebuilt has B=3, BB=3) -> NULL!
+        oa, ob1 = self.orig_turrets(("A", 3), ("B", 3))
+        a, b1, b2 = self.turrets(("A", 3, 5000, 0), ("B", 3, 3500, 0), ("B", 3, 2000, 0))
+        self.assertEqual(lookup(b1, "edi"), ob1)
+        self.assertEqual(lookup(b2, "edi"), 0)
+        self.assertEqual(lookup(b2, "esi"), 0)
+
     def test_the_sites_are_found_in_the_game_code_and_no_cross_mod_overlap(self):
         blob = (HERE/"native-designer-inspection.text.bin").read_bytes()
         info = feature.discover(blob, feature.BASE)
@@ -470,13 +549,15 @@ class SuperSuperfiringTests(unittest.TestCase):
             "list_B": 0x5B92CC, "list_X": 0x5B958E, "place": 0x5CCA32, "label": 0x5CCC27,
             "weight": 0x950C7D, "crowd": 0x94897A,
             "topside_load": 0x94A127, "topside_cap": 0x94C597, "ai_adopt": 0x7B6AAD,
+            "rebuild_diff_hi": 0x5E3C3F, "rebuild_diff_lo": 0x5E3D82,
+            "rebuild_same": 0x5E3F29, "rebuild_changed": 0x94939C,
         })
         self.assertEqual(info["designer"], 0x9F7A34)
         self.assertEqual(info["turret_class"], 0x933740)
         blocks, plans = feature.build(0x10000000, info)
-        self.assertEqual([len(bytes.fromhex(p["replacement"])) for p in plans], [5, 5, 12, 5, 5, 5, 6, 6, 5])
+        self.assertEqual([len(bytes.fromhex(p["replacement"])) for p in plans], [5, 5, 12, 5, 5, 5, 6, 6, 5, 5, 5, 5, 5])
         self.assertEqual([bytes.fromhex(p["replacement"])[0] for p in plans],
-                         [0xE8, 0xE8, 0xE9, 0xE8, 0xE9, 0xE8, 0xE9, 0xE9, 0xE8])
+                         [0xE8, 0xE8, 0xE9, 0xE8, 0xE9, 0xE8, 0xE9, 0xE9, 0xE8, 0xE8, 0xE8, 0xE8, 0xE8])
         # Verify mutated native code is rejected
         changed = bytearray(blob); changed[0x94A128-feature.BASE] ^= 1
         with self.assertRaisesRegex(ValueError, "changed native code: topside_load"):
@@ -533,8 +614,10 @@ class SuperSuperfiringTests(unittest.TestCase):
             self.assertEqual(info["sites"]["topside_load"], 0x94A127 + delta)
             self.assertEqual(info["sites"]["topside_cap"], 0x94C597 + delta)
             self.assertEqual(info["sites"]["ai_adopt"], 0x7B6AAD + delta)
+            self.assertEqual(info["sites"]["rebuild_same"], 0x5E3F29 + delta)
+            self.assertEqual(info["sites"]["rebuild_changed"], 0x94939C + delta)
             blocks, plans = feature.build(0x10000000, info)
-            self.assertEqual(len(plans), 9)
+            self.assertEqual(len(plans), 13)
             # Mutating the relocated operand in random must still be rejected
             bad = bytearray(reloc)
             bad[0x307837 - feature.BASE] ^= 1
