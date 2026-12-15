@@ -1,7 +1,7 @@
-"""Extend RTW3Loader's Naval Guns +.dll (v0.8.6) from 20 in to 40 in when big-guns is active.
+"""Extend RTW3Loader's Naval Guns +.dll (v0.8.9) from 20 in to 40 in when big-guns is active.
 
 In-memory runtime patches only — zero edits to Naval Guns +.dll on disk.
-Called at the end of big_guns.attach() ONLY when Naval Guns +.dll (v0.8.6) is loaded in
+Called at the end of big_guns.attach() ONLY when Naval Guns +.dll (v0.8.9) is loaded in
 RTW3.exe and matches its exact verified native bytes (ASLR relocation-aware).
 """
 import struct
@@ -9,122 +9,123 @@ import struct
 DLL_NAME = "naval guns +.dll"
 REF_DLL_BASE = 0x67340000
 TEXT_RVA = 0x1000
-TEXT_READ_SIZE = 0x3AD00           # v0.8.6 .text vsz = 0x3abf8
+TEXT_READ_SIZE = 0x3B100           # v0.8.9 .text vsz = 0x3afe8
 MAX_CALIBRE = 40
 NATIVE_GUNS = 0x11D
 GUNS = 0xBC00                      # big_guns.GUNS (TBuilderNation.Guns[0..41])
-TABLES_LOADED_RVA = 0x242120       # 0x67582120 - 0x67340000: forces 2-40" reload
+TABLES_LOADED_RVA = 0x243120       # 0x67583120 - 0x67340000: forces 2-40" reload
 TABLE_COUNT = 5
 TABLE_SLOTS = MAX_CALIBRE + 1      # 41 doubles per table
 TABLE_STRIDE = TABLE_SLOTS * 8     # 328 bytes per table (5 * 328 = 1640 bytes)
 ALLOC_SIZE = 0x1000                # 4 KB page for the 5 double[41] tables
 
-# All 55 instructions in Naval Guns +.dll v0.8.6 referencing TBuilderNation.Guns[] (+0x11D).
+# All 55 instructions in Naval Guns +.dll v0.8.9 referencing TBuilderNation.Guns[] (+0x11D).
 GUN_OFFSET_SITES = (
-    (0x02AD9, "8d9c811d010000"), (0x0FBA8, "8b94931d010000"), (0x0FCC0, "8d831d010000"),
-    (0x0FCE1, "8b84931d010000"), (0x1027B, "8d861d010000"), (0x137DC, "8b84931d010000"),
-    (0x1383C, "8b8c931d010000"), (0x14D57, "8b84931d010000"), (0x15100, "8b9c961d010000"),
-    (0x15183, "83bc901d01000009"), (0x16782, "83bc971d01000009"), (0x18F3A, "8d871d010000"),
-    (0x1AB84, "8b84901d010000"), (0x1D0B4, "8b84961d010000"), (0x1D9BB, "8b94881d010000"),
-    (0x1DB69, "8b8c901d010000"), (0x1DD77, "8b84901d010000"), (0x1E883, "83bc971d01000009"),
-    (0x1EE69, "83bc931d01000009"), (0x1EE83, "83bc901d01000009"), (0x1EED4, "83bc901d01000009"),
-    (0x1F01D, "8b94911d010000"), (0x1F3B0, "8d811d010000"), (0x1F41B, "8b84931d010000"),
-    (0x1FC24, "ba1d010000"), (0x2026C, "ba1d010000"), (0x203FC, "051d010000"),
-    (0x208F9, "8d801d010000"), (0x214BE, "8d04ad1d010000"), (0x217F8, "ba1d010000"),
-    (0x22053, "051d010000"), (0x252A5, "ba1d010000"), (0x256E6, "ba1d010000"),
-    (0x2590C, "ba1d010000"), (0x25929, "8d871d010000"), (0x25D00, "8bbc901d010000"),
-    (0x26442, "8b84901d010000"), (0x26B07, "8b84881d010000"), (0x278BC, "8bb4901d010000"),
-    (0x2C687, "8b84901d010000"), (0x2D03E, "8d831d010000"), (0x2D32E, "8bb4861d010000"),
-    (0x2D393, "8bb4861d010000"), (0x2D3E3, "8b84811d010000"), (0x2DD65, "8b9c961d010000"),
-    (0x31680, "8b84911d010000"), (0x325FF, "8b94861d010000"), (0x3277F, "8bb4811d010000"),
-    (0x32922, "8b84831d010000"), (0x3915D, "051d010000"), (0x39689, "ba1d010000"),
-    (0x3969D, "8d831d010000"), (0x39ACD, "8b848e1d010000"), (0x39BAB, "8b849f1d010000"),
-    (0x39FD2, "39840f1d010000"),
+    (0x02B59, "8d9c811d010000"), (0x0FD08, "8b94931d010000"), (0x0FE20, "8d831d010000"),
+    (0x0FE41, "8b84931d010000"), (0x105DB, "8d861d010000"), (0x13B3C, "8b84931d010000"),
+    (0x13B9C, "8b8c931d010000"), (0x150B7, "8b84931d010000"), (0x15460, "8b9c961d010000"),
+    (0x154E3, "83bc901d01000009"), (0x16AE2, "83bc971d01000009"), (0x1929A, "8d871d010000"),
+    (0x1AEE4, "8b84901d010000"), (0x1D414, "8b84961d010000"), (0x1DD1B, "8b94881d010000"),
+    (0x1DEC9, "8b8c901d010000"), (0x1E0D7, "8b84901d010000"), (0x1EBE3, "83bc971d01000009"),
+    (0x1F1C9, "83bc931d01000009"), (0x1F1E3, "83bc901d01000009"), (0x1F234, "83bc901d01000009"),
+    (0x1F37D, "8b94911d010000"), (0x1F710, "8d811d010000"), (0x1F77B, "8b84931d010000"),
+    (0x1FF84, "ba1d010000"), (0x205CC, "ba1d010000"), (0x2075C, "051d010000"),
+    (0x20C59, "8d801d010000"), (0x2181E, "8d04ad1d010000"), (0x21B58, "ba1d010000"),
+    (0x223C3, "051d010000"), (0x2552F, "ba1d010000"), (0x25A66, "ba1d010000"),
+    (0x25C8C, "ba1d010000"), (0x25CA9, "8d871d010000"), (0x26080, "8bbc901d010000"),
+    (0x267C2, "8b84901d010000"), (0x26E87, "8b84881d010000"), (0x27C4B, "8bb4901d010000"),
+    (0x2C9E7, "8b84901d010000"), (0x2D39E, "8d831d010000"), (0x2D68E, "8bb4861d010000"),
+    (0x2D6F3, "8bb4861d010000"), (0x2D743, "8b84811d010000"), (0x2E0C5, "8b9c961d010000"),
+    (0x31A60, "8b84911d010000"), (0x329DF, "8b94861d010000"), (0x32B5F, "8bb4811d010000"),
+    (0x32D02, "8b84831d010000"), (0x3953D, "051d010000"), (0x39A69, "ba1d010000"),
+    (0x39A7D, "8d831d010000"), (0x39EAD, "8b848e1d010000"), (0x39F8B, "8b849f1d010000"),
+    (0x3A3B2, "39840f1d010000"),
 )
 
-# 49 verified (unsigned)(cal - 2) <= 0x12 checks in v0.8.6 (excludes stack int[21] array and switch-table sites).
+# 50 verified (unsigned)(cal - 2) <= 0x12 checks in v0.8.9 (excludes stack int[21] array and switch-table sites).
 CAL_RANGE_12_SITES = (
-    (0x02AC9, "83fa12"), (0x073F2, "83f812"), (0x0FBA3, "83f912"), (0x137D7, "83f812"),
-    (0x13837, "83f812"), (0x14D52, "83f812"), (0x150FB, "83f812"), (0x1517E, "83f912"),
-    (0x1677D, "83f812"), (0x1AB77, "83f812"), (0x1D0AB, "83f812"), (0x1D5A9, "83f812"),
-    (0x1D9B2, "83fa12"), (0x1DB5A, "83f812"), (0x1DD6C, "83f812"), (0x1E87C, "83f812"),
-    (0x1EE07, "83f812"), (0x1EE60, "83f812"), (0x1EECC, "83f812"), (0x1EF22, "83f812"),
-    (0x1F014, "83f812"), (0x1F416, "83f812"), (0x1FE06, "83f812"), (0x20591, "83f812"),
-    (0x211CC, "83f812"), (0x21B0F, "83f812"), (0x24F7B, "83f812"), (0x24FB7, "83f812"),
-    (0x25D5F, "83f912"), (0x2643D, "83f912"), (0x26AFE, "83fe12"), (0x2767E, "83f812"),
-    (0x2784D, "83f812"), (0x278B3, "83fe12"), (0x27F10, "83f812"), (0x2C1EF, "83f812"),
-    (0x2C472, "83f812"), (0x2C67E, "83f812"), (0x2D325, "83fa12"), (0x2D38E, "83fa12"),
-    (0x2D3DA, "83fa12"), (0x2DD5C, "83f812"), (0x2F281, "83f812"), (0x31710, "83f812"),
-    (0x325FA, "83ff12"), (0x32774, "83fa12"), (0x32919, "83fa12"), (0x3927C, "83f812"),
-    (0x39D57, "83f812"),
+    (0x02B49, "83fa12"), (0x06C03, "83f812"), (0x07552, "83f812"), (0x0FD03, "83f912"),
+    (0x13B37, "83f812"), (0x13B97, "83f812"), (0x150B2, "83f812"), (0x1545B, "83f812"),
+    (0x154DE, "83f912"), (0x16ADD, "83f812"), (0x1AED7, "83f812"), (0x1D40B, "83f812"),
+    (0x1D909, "83f812"), (0x1DD12, "83fa12"), (0x1DEBA, "83f812"), (0x1E0CC, "83f812"),
+    (0x1EBDC, "83f812"), (0x1F167, "83f812"), (0x1F1C0, "83f812"), (0x1F22C, "83f812"),
+    (0x1F282, "83f812"), (0x1F374, "83f812"), (0x1F776, "83f812"), (0x20166, "83f812"),
+    (0x208F1, "83f812"), (0x2152C, "83f812"), (0x21E6F, "83f812"), (0x2530B, "83f812"),
+    (0x25347, "83f812"), (0x260DF, "83f912"), (0x267BD, "83f912"), (0x26E7E, "83fe12"),
+    (0x27A06, "83f812"), (0x27BF1, "83f812"), (0x27C42, "83fe12"), (0x28353, "83f812"),
+    (0x2C54F, "83f812"), (0x2C7D2, "83f812"), (0x2C9DE, "83f812"), (0x2D685, "83fa12"),
+    (0x2D6EE, "83fa12"), (0x2D73A, "83fa12"), (0x2E0BC, "83f812"), (0x2F5E1, "83f812"),
+    (0x31AF0, "83f812"), (0x329DA, "83ff12"), (0x32B54, "83fa12"), (0x32CF9, "83fa12"),
+    (0x3965C, "83f812"), (0x3A137, "83f812"),
 )
 
-# Explicit 8-bit calibre loop/range bounds in v0.8.6 (excludes 0x1ea2e & 0x31c1f Shell/Charge Weight 0.50..1.50 loops,
+# Explicit 8-bit calibre loop/range bounds in v0.8.9 (excludes 0x1ed8e & 0x31fff Shell/Charge Weight 0.50..1.50 loops,
 # BarrelMax .rdata table, UpgradeUse stack arrays, and diagnostic log counters).
 EXPLICIT_BOUNDS = (
     (0x018BC, "83f911", MAX_CALIBRE - 3),   # downward interpolate: cal - 3 <= 37 (3..40")
     (0x01911, "83f911", MAX_CALIBRE - 3),   # upward interpolate: cal - 2 <= 37 (so cal+1 <= 40")
-    (0x02BE4, "83f915", MAX_CALIBRE + 1),   # calibre table reader loop: 2..40
-    (0x02CD8, "83f815", MAX_CALIBRE + 1),   # calibre table clear loop: 0..40
-    (0x1E8B9, "83fd13", MAX_CALIBRE - 1),   # Gun Designer 0x7d3 CB_SETITEMDATA research-lock loop: 0..38 (2..40")
-    (0x1EE96, "83f814", MAX_CALIBRE),       # Gun Designer calibre upper check
-    (0x1EEE3, "83f913", MAX_CALIBRE - 1),   # nearest-researched-calibre search radius: 1..39
-    (0x25D12, "83fb15", MAX_CALIBRE + 1),   # Starting-fleet gun builder loop
-    (0x316B5, "83fe15", MAX_CALIBRE + 1),   # Nation Data / Guns tab loop 1
-    (0x319C4, "83fe15", MAX_CALIBRE + 1),   # Gun Designer calibre ComboBox (0x7d3)
-    (0x341F5, "83f914", MAX_CALIBRE),       # Battle calibre clamp
+    (0x02C64, "83f915", MAX_CALIBRE + 1),   # calibre table reader loop: 2..40
+    (0x02D58, "83f815", MAX_CALIBRE + 1),   # calibre table clear loop: 0..40
+    (0x06C48, "83fa13", MAX_CALIBRE - 1),   # nearest-researched-calibre helper search radius: 1..39
+    (0x1EC19, "83fd13", MAX_CALIBRE - 1),   # Gun Designer 0x7d3 CB_SETITEMDATA research-lock loop: 0..38 (2..40")
+    (0x1F1F6, "83f814", MAX_CALIBRE),       # Gun Designer calibre upper check
+    (0x1F243, "83f913", MAX_CALIBRE - 1),   # nearest-researched-calibre search radius: 1..39
+    (0x26092, "83fb15", MAX_CALIBRE + 1),   # Starting-fleet gun builder loop
+    (0x31A95, "83fe15", MAX_CALIBRE + 1),   # Nation Data / Guns tab loop 1
+    (0x31DA4, "83fe15", MAX_CALIBRE + 1),   # Gun Designer calibre ComboBox (0x7d3)
+    (0x345D5, "83f914", MAX_CALIBRE),       # Battle calibre clamp
 )
 
-# Explicit 32-bit tenths-of-an-inch calibre bounds introduced in v0.8.6.
+# Explicit 32-bit tenths-of-an-inch calibre bounds.
 # (rva, native_hex, imm_offset, new_val)
 EXPLICIT_BOUNDS_32 = (
-    (0x0FCA4, "3dbd000000", 1, MAX_CALIBRE * 10 + 5 - 16),  # cal_tenths - 16 <= 389 (1.6"..40.5")
-    (0x167A7, "81f9c3000000", 2, MAX_CALIBRE * 10 - 5),     # fractional calibre max: <= 39.5" (395 tenths)
-    (0x1E8EC, "3dc3000000", 1, MAX_CALIBRE * 10 - 5),       # Gun Designer +.1..+.5 lock: <= 39.5"
-    (0x32A19, "81f9c3000000", 2, MAX_CALIBRE * 10 - 5),     # Gun Designer fractional calibre lock: <= 39.5"
+    (0x0FE04, "3dbd000000", 1, MAX_CALIBRE * 10 + 5 - 16),  # cal_tenths - 16 <= 389 (1.6"..40.5")
+    (0x16B07, "81f9c3000000", 2, MAX_CALIBRE * 10 - 5),     # fractional calibre max: <= 39.5" (395 tenths)
+    (0x1EC4C, "3dc3000000", 1, MAX_CALIBRE * 10 - 5),       # Gun Designer +.1..+.5 lock: <= 39.5"
+    (0x32DF9, "81f9c3000000", 2, MAX_CALIBRE * 10 - 5),     # Gun Designer fractional calibre lock: <= 39.5"
 )
 
-# RTW3 GunTable (0x723634) and OrdnanceTable (0x77FDE4) RVA / size sites in Naval Guns +.dll v0.8.6.
+# RTW3 GunTable (0x723634) and OrdnanceTable (0x77FDE4) RVA / size sites in Naval Guns +.dll v0.8.9.
 # (rva, native_hex, imm_offset, kind, extra_offset)
 RTW3_TABLE_SITES = (
-    (0x02B42, "ba00130000", 1, "gun_size", 0),                # 19*0x100 -> 39*0x100 (0x2700)
-    (0x02B47, "8d8334367200", 2, "gun_table", 0),             # GunTable[2]
-    (0x02B82, "8d934c367200", 2, "gun_table", 0x18),          # GunTable[2] + 0x18
-    (0x02B6E, "bad2020000", 1, "ord_size", 0),                # 19*0x26 (0x2D2) -> 39*0x26 (0x5CA)
-    (0x02B68, "8d8330fe7700", 2, "ord_table", 2 * 0x26),      # OrdnanceTable[2]
-    (0x02B7C, "8db336fe7700", 2, "ord_table", 2 * 0x26 + 6),  # OrdnanceTable[2].weight
-    (0x07403, "8dac11e4fd7700", 3, "ord_table", 0),           # OrdnanceTable[cal]
-    (0x1D9E6, "8d8c02e4fd7700", 3, "ord_table", 0),           # OrdnanceTable[cal]
-    (0x1E027, "8d8c02e4fd7700", 3, "ord_table", 0),           # OrdnanceTable[cal]
+    (0x02BC2, "ba00130000", 1, "gun_size", 0),                # 19*0x100 -> 39*0x100 (0x2700)
+    (0x02BC7, "8d8334367200", 2, "gun_table", 0),             # GunTable[2]
+    (0x02C02, "8d934c367200", 2, "gun_table", 0x18),          # GunTable[2] + 0x18
+    (0x02BEE, "bad2020000", 1, "ord_size", 0),                # 19*0x26 (0x2D2) -> 39*0x26 (0x5CA)
+    (0x02BE8, "8d8330fe7700", 2, "ord_table", 2 * 0x26),      # OrdnanceTable[2]
+    (0x02BFC, "8db336fe7700", 2, "ord_table", 2 * 0x26 + 6),  # OrdnanceTable[2].weight
+    (0x07563, "8dac11e4fd7700", 3, "ord_table", 0),           # OrdnanceTable[cal]
+    (0x1DD46, "8d8c02e4fd7700", 3, "ord_table", 0),           # OrdnanceTable[cal]
+    (0x1E387, "8d8c02e4fd7700", 3, "ord_table", 0),           # OrdnanceTable[cal]
 )
 
-# All 19 references to the 5 double[21] calibre BSS tables in Naval Guns +.dll v0.8.6.
+# All 19 references to the 5 double[21] calibre BSS tables in Naval Guns +.dll v0.8.9.
 # (rva, ref_hex_at_0x67340000, addr_offset, table_index, elem_index)
 BSS_TABLE_REFS = (
-    (0x02BB2, "dd1ccda8795967", 3, 0, 0),
-    (0x02BBC, "dd1ccd507a5967", 3, 1, 0),
-    (0x02BC3, "dd1ccdf87a5967", 3, 2, 0),
-    (0x02BD0, "dd1ccda07b5967", 3, 3, 0),
-    (0x02BDA, "dd1ccd487c5967", 3, 4, 0),
-    (0x02BE9, "dd05d8795967", 2, 0, 6),
-    (0x02BF9, "dd05b07a5967", 2, 1, 12),
-    (0x02C09, "dd05a87c5967", 2, 4, 12),
-    (0x02C15, "dd05587b5967", 2, 2, 12),
-    (0x02CB2, "dd14c5487c5967", 3, 4, 0),
-    (0x02CB9, "dd14c5a07b5967", 3, 3, 0),
-    (0x02CC0, "dd14c5f87a5967", 3, 2, 0),
-    (0x02CC7, "dd14c5507a5967", 3, 1, 0),
-    (0x02CCE, "dd1cc5a8795967", 3, 0, 0),
-    (0x081EA, "b8f87a5967", 1, 2, 0),
-    (0x0824F, "b8a07b5967", 1, 3, 0),
-    (0x0829A, "b8a8795967", 1, 0, 0),
-    (0x082C0, "b8507a5967", 1, 1, 0),
-    (0x082E1, "b8487c5967", 1, 4, 0),
+    (0x02C32, "dd1ccda8895967", 3, 0, 0),
+    (0x02C3C, "dd1ccd508a5967", 3, 1, 0),
+    (0x02C43, "dd1ccdf88a5967", 3, 2, 0),
+    (0x02C50, "dd1ccda08b5967", 3, 3, 0),
+    (0x02C5A, "dd1ccd488c5967", 3, 4, 0),
+    (0x02C69, "dd05d8895967", 2, 0, 6),
+    (0x02C79, "dd05b08a5967", 2, 1, 12),
+    (0x02C89, "dd05a88c5967", 2, 4, 12),
+    (0x02C95, "dd05588b5967", 2, 2, 12),
+    (0x02D32, "dd14c5488c5967", 3, 4, 0),
+    (0x02D39, "dd14c5a08b5967", 3, 3, 0),
+    (0x02D40, "dd14c5f88a5967", 3, 2, 0),
+    (0x02D47, "dd14c5508a5967", 3, 1, 0),
+    (0x02D4E, "dd1cc5a8895967", 3, 0, 0),
+    (0x0834A, "b8f88a5967", 1, 2, 0),
+    (0x083AF, "b8a08b5967", 1, 3, 0),
+    (0x083FA, "b8a8895967", 1, 0, 0),
+    (0x08420, "b8508a5967", 1, 1, 0),
+    (0x08441, "b8488c5967", 1, 4, 0),
 )
 
 
 def plans(dll_text, dll_base, rtw3_base, new_gun_table, new_ordnance, new_bss_tables):
-    """Build verified in-memory patch plans extending Naval Guns +.dll v0.8.6 from 20 in to 40 in.
+    """Build verified in-memory patch plans extending Naval Guns +.dll v0.8.9 from 20 in to 40 in.
 
     dll_text: bytes of Naval Guns +.dll's .text section (starting at dll_base + TEXT_RVA).
     """
@@ -195,7 +196,7 @@ def plans(dll_text, dll_base, rtw3_base, new_gun_table, new_ordnance, new_bss_ta
 
 
 def attach_to_loaded(handle, pid, rtw3_base, new_gun_table, new_ordnance):
-    """If Naval Guns +.dll (v0.8.6) is loaded in pid and matches its verified bytes, extend it to 40 in.
+    """If Naval Guns +.dll (v0.8.9) is loaded in pid and matches its verified bytes, extend it to 40 in.
 
     Returns a dict suitable for storing in big_guns_report.json (or None if DLL is not loaded).
     """
