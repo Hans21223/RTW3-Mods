@@ -46,14 +46,14 @@ class ResearchTraitTests(unittest.TestCase):
     def test_flags_change_only_their_own_effort_and_add_not_compound(self):
         for area in (0,7,21,22,23,24):
             for nation in (DATA,DATA+0x5000):
-                for advantage,technical,expected in ((0,0,100),(1,0,150),(0,1,125),(1,1,175)):
+                for advantage,technical,expected in ((0,0,100),(1,0,130),(0,1,115),(1,1,145)):
                     result,_=self.run_effort(100,advantage,technical,area,nation=nation)
                     self.assertEqual(result,expected)
 
     def test_integer_rounding_zero_negative_and_invalid_areas(self):
         for effort in (0,-1,-100):self.assertEqual(self.run_effort(effort,1,1)[0],effort)
         self.assertEqual(self.run_effort(1,0,1)[0],1)
-        self.assertEqual(self.run_effort(4,0,1)[0],5)
+        self.assertEqual(self.run_effort(7,0,1)[0],8)
         for area in (-1,25,1000):self.assertEqual(self.run_effort(100,1,1,area)[0],100)
 
     def test_zero_settings_are_identity_and_large_inputs_saturate_safely(self):
@@ -63,10 +63,10 @@ class ResearchTraitTests(unittest.TestCase):
             self.assertEqual(self.run_effort(effort,1,1,settings=dict(research_advantage_bonus_percent=300,technical_excellence_bonus_percent=200))[0],expected)
 
     def test_original_native_progress_cap_still_executes_after_the_boost(self):
-        # The existing native clamp is not replaced: boosted effort 175 for a
+        # The existing native clamp is not replaced: boosted effort 145 for a
         # cost-500 invention is still reduced to 100 by this native stage.
         result,vm=self.run_effort(100,1,1)
-        self.assertEqual(result,175)
+        self.assertEqual(result,145)
         start,end=0x762df1,0x762e1f;vm.mem_write(start,self.blob[start-0x301000:end-0x301000])
         vm.mem_write(STACK+0x8000-0x2c,struct.pack("<i",500))
         vm.emu_start(start,end,count=1000)

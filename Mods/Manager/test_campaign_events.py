@@ -255,6 +255,9 @@ STUB_SET_PARENT = STUBS + 0x60
 STUB_SET_AUTO_SIZE = STUBS + 0x70
 STUB_SET_BOUNDS = STUBS + 0x80
 STUB_GET_CHECKED = STUBS + 0x90
+STUB_SET_TOP = STUBS + 0xA0
+STUB_SET_HEIGHT = STUBS + 0xB0
+STUB_SET_SHOW_HINT = STUBS + 0xC0
 
 
 class EventReadoutsUnicornTests(unittest.TestCase):
@@ -267,6 +270,9 @@ class EventReadoutsUnicornTests(unittest.TestCase):
             "ustr_asg": STUB_USTR_ASG,
             "ustr_cat": STUB_USTR_CAT,
             "set_width": STUB_SET_WIDTH,
+            "set_top": STUB_SET_TOP,
+            "set_height": STUB_SET_HEIGHT,
+            "set_show_hint": STUB_SET_SHOW_HINT,
             "set_text": STUB_SET_TEXT,
         }
         self.str_ptrs, str_blob = event_readouts.build_strings(STRINGS)
@@ -335,6 +341,14 @@ class EventReadoutsUnicornTests(unittest.TestCase):
             pop = 12
         elif addr == STUB_GET_CHECKED:
             vm.reg_write(UC_X86_REG_EAX, 1 if eax == self.checked_radio else 0)
+        elif addr == STUB_SET_TOP:
+            self.put(eax + event_readouts.OFF_TOP, edx)
+            self.calls.append(("SetTop", eax, edx))
+        elif addr == STUB_SET_HEIGHT:
+            self.put(eax + event_readouts.OFF_HEIGHT, edx)
+            self.calls.append(("SetHeight", eax, edx))
+        elif addr == STUB_SET_SHOW_HINT:
+            self.calls.append(("SetShowHint", eax, edx & 0xFF))
         else:
             return
         vm.reg_write(UC_X86_REG_EIP, self.get(esp))
@@ -408,6 +422,7 @@ class EventReadoutsUnicornTests(unittest.TestCase):
         lb_cap = HEAP + 0x700
         panel1 = HEAP + 0x800
         btn1 = HEAP + 0x900
+        btn2 = HEAP + 0x980
         btn3 = HEAP + 0xA00
         rb1, rb2, rb3 = HEAP + 0xB00, HEAP + 0xD00, HEAP + 0xF00
         tlabel_vmt = HEAP + 0x1500
@@ -423,14 +438,21 @@ class EventReadoutsUnicornTests(unittest.TestCase):
         self.put(form + event_readouts.OFF_LB_EVENT_CAPTION, lb_cap)
         self.put(form + event_readouts.OFF_PANEL1, panel1)
         self.put(form + event_readouts.OFF_BUTTON1, btn1)
+        self.put(form + event_readouts.OFF_BUTTON2, btn2)
         self.put(form + event_readouts.OFF_BUTTON3, btn3)
         self.put(form + event_readouts.OFF_RADIO1, rb1)
         self.put(form + event_readouts.OFF_RADIO2, rb2)
         self.put(form + event_readouts.OFF_RADIO3, rb3)
 
-        # Simulate 200% DPI scaled controls
+        # Simulate 200% DPI scaled TdlgEventAnswer controls (96 DPI: Panel1 8,96,857x137; Btn1 Top=235, H=41; Btn2/3 Top=248)
+        self.put(form + event_readouts.OFF_HEIGHT, 620)
+        self.put(panel1 + event_readouts.OFF_LEFT, 16)
+        self.put(panel1 + event_readouts.OFF_TOP, 192)
         self.put(panel1 + event_readouts.OFF_WIDTH, 1714)
+        self.put(panel1 + event_readouts.OFF_HEIGHT, 274)
+        self.put(btn2 + event_readouts.OFF_TOP, 496)
         self.put(btn3 + event_readouts.OFF_LEFT, 304)
+        self.put(btn3 + event_readouts.OFF_TOP, 496)
         self.put(btn3 + event_readouts.OFF_WIDTH, 242)
         self.put(btn1 + event_readouts.OFF_LEFT, 1536)
         self.put(btn1 + event_readouts.OFF_TOP, 470)
@@ -459,11 +481,18 @@ class EventReadoutsUnicornTests(unittest.TestCase):
         self.assertIn(("TLabel.Create", tlabel_vmt, 1, form), self.calls)
         self.assertIn(("SetParent", self.created_label, form), self.calls)
         self.assertIn(("SetAutoSize", self.created_label, 0), self.calls)
+        self.assertIn(("SetShowHint", self.created_label, 1), self.calls)
         self.assertEqual(self.vm.mem_read(self.created_label + event_readouts.OFF_WORD_WRAP, 1)[0], 1)
-        # Left = 304 + 242 + 12 = 558; Width = 1536 - 558 - 8 = 970; Top = 470; Height = 82
-        self.assertIn(("SetBounds", self.created_label, 558, 470, 970, 82), self.calls)
-        # Initial readout text shows preselected rb2's hint
+        # Full-width band above button row: band_h = 2*82 = 164, gap = 164//16 = 10, label_top = 192+274+10 = 476
+        # needed_btn1_top = 476+164+10 = 650, extra = 650-470 = 180 -> form grows to 800, buttons shift +180
+        self.assertIn(("SetBounds", self.created_label, 16, 476, 1714, 164), self.calls)
+        self.assertEqual(self.get(form + event_readouts.OFF_HEIGHT), 800)
+        self.assertEqual(self.get(btn1 + event_readouts.OFF_TOP), 650)
+        self.assertEqual(self.get(btn2 + event_readouts.OFF_TOP), 676)
+        self.assertEqual(self.get(btn3 + event_readouts.OFF_TOP), 676)
+        # Readout text also mirrored into FHint tooltip fallback
         self.assertEqual(self.calls[-1], ("SetText", self.created_label, "Tension -1 (all powers)"))
+        self.assertEqual(self.read_ustr(self.get(self.created_label + event_readouts.OFF_HINT)), "Tension -1 (all powers)")
         # RadioButton OnClick & OnMouseEnter wired to on_option_event
         for rb in (rb1, rb2, rb3):
             self.assertEqual(self.get(rb + event_readouts.OFF_ON_CLICK), self.entries["on_option_event"])
@@ -499,6 +528,9 @@ class EventReadoutsUnicornTests(unittest.TestCase):
         self.vm.reg_write(UC_X86_REG_EDX, form)
         self.vm.emu_start(self.entries["form_show"], BACK)
         self.assertFalse(any(c[0] == "TLabel.Create" for c in self.calls))
+        # Second FormShow must NOT grow form.Height a second time (idempotent!)
+        self.assertEqual(self.get(form + event_readouts.OFF_HEIGHT), 800)
+        self.assertEqual(self.get(btn1 + event_readouts.OFF_TOP), 650)
         self.assertEqual(self.calls[-1], ("SetText", self.created_label, ""))
 
 

@@ -13,11 +13,12 @@ from hull_rules import patch
 
 REPORT = Path(__file__).with_name("campaign_qol_report.json")
 DEFAULTS = dict(max_active_ships=400, max_building_ships=24, min_procurement_days=28, invade_possessions=1,
-                allow_semi_home_invasions=0, build_programme_min_percent=60)
+                allow_semi_home_invasions=1, build_programme_min_percent=60)
 # 3-tier invasion rules:
-# - Tier 1 (protected): ALL Value >= 200 home areas AND all 9 semi-home territories are closed to amphibious invasion
-#   and peace annexation by default (set allow_semi_home_invasions=1 to reopen the 9 semi-homes). Native home-area
-#   blockade checks (0x6E6351, 0x6F6172) are preserved.
+# - Tier 1 (protected): ALL Value >= 200 primary capitals in HOMELANDS are always closed to amphibious invasion and
+#   peace annexation. By default (allow_semi_home_invasions=1), the 9 SEMI_HOMES are open to amphibious invasion and
+#   peace annexation (with scaled ground combat odds ~8-18%/turn); set allow_semi_home_invasions=0 to also protect all
+#   Value >= 200 areas and all 9 SEMI_HOMES. Native home-area blockade checks (0x6E6351, 0x6F6172) are preserved.
 # - Tier 2 (large colonies, Value 10-199 non-semi-home): India (40), South Afriica (25), Western Australia (15), etc.
 #   survive CheckForInvasionBattles (0x7E0262/0x7E027A, also fixing native's 0x7E0282 typo), pass InvasionPossible
 #   (including turn-time caller 0x7C96FB) and CheckForPlayerSurpriseInvasion (0x7EA813/0x7EA94B), and use clamped
@@ -34,7 +35,7 @@ DOCK_LIMIT = 200000                               # largest dock the Build butto
 HOME_VALUE = 200                                  # a home area's Value
 INVASION = (dict(site=0x6E6327, ok=0x6E6342, end=0x6E63E9),    # bnInvasionClick (blockade check kept native)
             dict(site=0x6F6148, ok=0x6F6163, end=0x6F6228))    # bnInvasionTargetClick (blockade check kept native)
-HOMELAND_TEXT = "A nation's home or semi-home territory cannot be invaded."
+HOMELAND_TEXT = "A nation's main home territory cannot be invaded."
 # The invasion range routine also gives possessions worth more than 10 no range. For player UI buttons and the
 # turn-time player invasion roll (0x7C96FB) it applies the Tier 1/2 rule; AI planning keeps the native rule.
 INVASION_RANGE = dict(site=0x7F2DC4, ok=0x7F2DDF, zero=0x7F2DCD, players=(0x6E62E6, 0x6F61B5, 0x7C96FB))
@@ -44,10 +45,11 @@ INVASION_CODE = dict(protected=(0x1180, 0x200), ui=(0x1380, 0x100), turn=(0x1480
                      battle_target=(0x1880, 0x80), enemy_target=(0x1900, 0x80),
                      surprise=((0x1980, 0x80), (0x1A00, 0x80)),
                      combat_counter=(0x1A80, 0x80), combat_capture=(0x1B00, 0x80),
-                     peace_neutral=(0x1B80, 0x380), literals=(0x1F00, 0x1000))
-# Peace terms after a won war (SelectPossessionsAfterWar): Tier 2 colonies (not Tier 1 homelands/semi-homes).
+                     peace_neutral=(0x1B80, 0x380), literals=(0x1F00, 0xF80), peace_cost=(0x2F00, 0x80))
+# Peace terms after a won war (SelectPossessionsAfterWar): Tier 2 colonies + semi-homes (cost capped at 60).
 PEACE = (dict(site=0x7C460A, size=10, ok=0x7C4614, skip=0x7C4731),    # the defeated enemies' possessions
          dict(site=0x7C46AE, size=6, ok=0x7C46B4, skip=0x7C4731))     # one nation's possessions
+PEACE_COST = dict(site=0x6E8761, size=8, as_class=0x309DD4, back=0x6E8769, cap=60)
 COLONY = dict(ui=0x7B9B78, ui_set=0x7B9B96, turn=0x7C95B1, proceed=0x7C95D8, skip=0x7C98D9, weather=0x7C87C4,
               strength=0x7326CC, at_war=0x79D5FC, random=0x307834, change_owner=0x7EDE5C,
               at_war_site=0x7C8B41, at_war_continue=0x7C8B4E, peace_skip=0x7C98F4)
@@ -151,7 +153,8 @@ def discover(blob, base, settings=None):
                (0x7c8f2d,16,"dc892ad77bc0a32234ada63f823953aa10b2c558155d296854e85ef1272917b7"),   # ground combat counter
                (0x7c8fd3,21,"ec27246a5f8443562daac4926648994c44cb1f52c820b31796f02ba7663e2bcb"),   # ground combat capture
                (0x7c8b41,16,"43bd82fb8e9cf7b1bc2f580440c185a3d89eeddc461889447f8f61be484026c8"),   # AtWar gate
-               (0x7ede5c,32,"513cb20a5d7c4c5c4552efdd5d2390a19672028aa4caff10955e61769f3ee831"))   # ChangePossessionOwner
+               (0x7ede5c,32,"513cb20a5d7c4c5c4552efdd5d2390a19672028aa4caff10955e61769f3ee831"),   # ChangePossessionOwner
+               (0x6e875b,24,"7a80990644f3a4d4b83f8ced7f8e0c021341624329d47f03dbd897c99acd9623"))   # peace warscore sum
     for reference,size,digest in windows:
         at = reference-0x301000
         if hashlib.sha256(normal[at:at+size]).hexdigest() != digest:
@@ -220,6 +223,7 @@ def discover(blob, base, settings=None):
                 picture=PICTURE["globe"], rotate_button=PICTURE["rotate_button"], pan_button=PICTURE["middle"],
                 invasions=[{k: v+delta for k, v in item.items()} for item in INVASION], message=0x4d7124+delta,
                 peace=[{k: (v+delta if k != "size" else v) for k, v in item.items()} for item in PEACE],
+                peace_cost={k: (v+delta if k in ("site", "as_class", "back") else v) for k, v in PEACE_COST.items()},
                 invasion_range={k: (tuple(x+delta for x in v) if isinstance(v, tuple) else v+delta) for k, v in INVASION_RANGE.items()},
                 colony=dict({k: v+delta for k, v in COLONY.items()},
                             minimum=struct.unpack_from("<I", blob, 0x7C96C9+delta-base)[0]),   # its MOV EAX,[minimum force]
@@ -410,11 +414,24 @@ def combat_capture_thunk(address, back_addr):
     return c.finish()
 
 
+def peace_cost_thunk(address, item):
+    """Peace terms warscore sum (0x6E8761): calls AsClass, then adds min(Value, cap=60) to EDI so Value==200
+    semi-homes cost 60 warscore points instead of an unreachable 200 (small/medium colonies <=60 unchanged)."""
+    c=Code(address); c.branch(b"\xe8",item["as_class"])
+    c.emit(b"\x8b\x40\x58\x83\xf8"+bytes([item["cap"]])); c.branch(b"\x0f\x8e","add")
+    c.emit(b"\xb8"); c.u32(item["cap"])
+    c.mark("add"); c.emit(b"\x03\xf8"); c.branch(b"\xe9",item["back"])
+    return c.finish()
+
+
 def peace_neutral_thunk(address, item, is_protected, info):
     """AtWar gate (0x7C8B41, EBX campaign, ESI possession slot, EBP frame with [ebp-14h] sea area):
     At war -> normal flow (0x7C8B4E). At peace -> if [esi] is player's Neutral InvasionTarget, run multi-turn
-    peacetime expedition with fleet scaling, funds cost, tension spike (SensitiveName + regional powers, stronger
-    for Value >= 8), and ChangePossessionOwner (0x7EDE5C)."""
+    peacetime expedition with fleet scaling, funds cost, tension spike, and ChangePossessionOwner (0x7EDE5C):
+    - Value < 8 (small neutrals): min 2 turns, 500*max(Value,1) funds, SensitiveName +3, regional +1.
+    - 8 <= Value < 15 (e.g. The Netherlands=8): min 2 turns, 500*Value funds, SensitiveName +6, regional +2.
+    - Value >= 15 (major decolonized nations like India=40, South Afriica=25): min 3 turns, 1500*Value funds,
+      SensitiveName +15 (major diplomatic crisis / war risk), regional +5."""
     c=Code(address)
     c.branch(b"\xe8",item["at_war"]); c.emit(b"\x84\xc0"); c.branch(b"\x0f\x85",item["at_war_continue"])
     c.emit(b"\x8b\x83"); c.u32(0x4a8c); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84",item["peace_skip"])
@@ -427,21 +444,26 @@ def peace_neutral_thunk(address, item, is_protected, info):
     c.emit(b"\x8b\x4d\xec\x8b\x93"); c.u32(0x3204); c.emit(b"\x8b\xc3"); c.branch(b"\xe8",item["strength"])
     c.emit(b"\x8b\x15"); c.u32(item["minimum"]); c.emit(b"\x03\xd2\x42\x8b\x0e\x8b\x49\x58\x03\xc9\x03\xd1\x3b\xc2")
     c.branch(b"\x0f\x8e",item["peace_skip"])
-    # Multi-turn resistance: turn 1 stages beachhead; turn 2+ rolls random(100) < 35 - min(Value,20) + 5*InvasionCount
+    # Multi-turn resistance: min 2 turns (min 3 turns for Value >= 15); turn N rolls random(100) < 35 - min(Value,20) + 5*N
     c.emit(b"\xff\x83"); c.u32(0x4a90); c.emit(b"\x8b\x8b"); c.u32(0x4a90)
-    c.emit(b"\x83\xf9\x02"); c.branch(b"\x0f\x8c",item["peace_skip"])
-    c.emit(b"\x6b\xc9\x05\x83\xc1\x23\x8b\x16\x8b\x52\x58\x83\xfa\x14"); c.branch(b"\x0f\x8e","val_clamped")
+    c.emit(b"\x8b\x16\x8b\x52\x58\xb8\x02\x00\x00\x00\x83\xfa\x0f"); c.branch(b"\x0f\x8c","min_turns_ok")
+    c.emit(b"\xb8\x03\x00\x00\x00")
+    c.mark("min_turns_ok"); c.emit(b"\x3b\xc8"); c.branch(b"\x0f\x8c",item["peace_skip"])
+    c.emit(b"\x6b\xc9\x05\x83\xc1\x23\x83\xfa\x14"); c.branch(b"\x0f\x8e","val_clamped")
     c.emit(b"\xba\x14\x00\x00\x00")
     c.mark("val_clamped"); c.emit(b"\x2b\xca\x51\xb8\x64\x00\x00\x00"); c.branch(b"\xe8",item["random"])
     c.emit(b"\x59\x3b\xc1"); c.branch(b"\x0f\x8d",item["peace_skip"])
-    # Victory: 1) expeditionary funds cost = 500 * max(Value, 1)
+    # Victory: 1) expeditionary funds cost = 1500*Value (Value>=15) else 500*max(Value, 1)
     c.emit(b"\x57\x8b\x06\x8b\x40\x58\x83\xf8\x01"); c.branch(b"\x0f\x8d","val_pos"); c.emit(b"\xb8\x01\x00\x00\x00")
-    c.mark("val_pos"); c.emit(b"\x69\xc0"); c.u32(500); c.emit(b"\x8b\x93"); c.u32(0x3204)
-    c.emit(b"\x29\x82"); c.u32(info["funds"])
-    # 2) diplomatic tension spike: SensitiveName (+6 if Value>=8 else +3) + regional powers (+2 if Value>=8 else +1)
-    c.emit(b"\x8b\x06\x8b\x40\x58\xb9\x03\x00\x00\x00\xbf\x01\x00\x00\x00\x83\xf8\x08"); c.branch(b"\x0f\x8c","small_t")
-    c.emit(b"\xb9\x06\x00\x00\x00\xbf\x02\x00\x00\x00")
-    c.mark("small_t"); c.emit(b"\x8b\x45\xec\x8b\x50\x58\x85\xd2"); c.branch(b"\x0f\x84","no_sens")
+    c.mark("val_pos"); c.emit(b"\x83\xf8\x0f"); c.branch(b"\x0f\x8c","cost_std")
+    c.emit(b"\x69\xc0"); c.u32(1500); c.branch(b"\xe9","cost_sub")
+    c.mark("cost_std"); c.emit(b"\x69\xc0"); c.u32(500)
+    c.mark("cost_sub"); c.emit(b"\x8b\x93"); c.u32(0x3204); c.emit(b"\x29\x82"); c.u32(info["funds"])
+    # 2) diplomatic tension spike: Value<8 (+3/+1), 8<=Value<15 (+6/+2), Value>=15 (+15/+5)
+    c.emit(b"\x8b\x06\x8b\x40\x58\xb9\x03\x00\x00\x00\xbf\x01\x00\x00\x00\x83\xf8\x08"); c.branch(b"\x0f\x8c","apply_t")
+    c.emit(b"\xb9\x06\x00\x00\x00\xbf\x02\x00\x00\x00\x83\xf8\x0f"); c.branch(b"\x0f\x8c","apply_t")
+    c.emit(b"\xb9\x0f\x00\x00\x00\xbf\x05\x00\x00\x00")
+    c.mark("apply_t"); c.emit(b"\x8b\x45\xec\x8b\x50\x58\x85\xd2"); c.branch(b"\x0f\x84","no_sens")
     c.emit(b"\x3b\x93"); c.u32(0x3204); c.branch(b"\x0f\x84","no_sens")
     c.emit(b"\x01\x8a"); c.u32(0x256)
     c.mark("no_sens"); c.emit(b"\x52\x57")                                            # [esp]=reg_delta, [esp+4]=sens
@@ -741,6 +763,9 @@ def attach(wait=30, settings=None):
                     plans.append(patch("Peace terms offer Tier 2 colonies (Tier 1 protected)",pc["site"],
                                        blob[pc["site"]-base:pc["site"]-base+pc["size"]],
                                        b"\xe9"+struct.pack("<i",target-pc["site"]-5)+b"\x90"*(pc["size"]-5)))
+                pcost=info["peace_cost"]
+                install_thunk("peace_cost",lambda t: peace_cost_thunk(t,pcost),
+                              "Peace terms warscore cost cap for Value==200 semi-homes",pcost["site"],pcost["size"])
                 t2=info["tier2"]
                 install_thunk("battle_target",lambda t: battle_target_thunk(t,0x4a8c,t2["player_next"],is_protected),
                               "CheckForInvasionBattles: keep Tier 2 player targets",t2["player_site"],6)

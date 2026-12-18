@@ -29,14 +29,15 @@ is needed, set the `RTW3_PYTHON` environment variable to its executable path.
   priorities for a selected player model, with its role fixed. Develops a native
   successor prototype while preserving existing aircraft. See
   [AIRCRAFT_IMPROVEMENTS.md](AIRCRAFT_IMPROVEMENTS.md).
-- **Naval Staff Briefings:** revises all 100 event groups, including stock,
-  modern and Cold War events. Every active response has a third choice and a
-  short Budget, Prestige and Tension effect note; several duplicate or
-  one-sided outcomes have been corrected. The notes expose the native event
-  table values, while dated triggers, nation targets and engine conditions
-  remain intact except for the declared response adjustments. The game reads
-  at most 100 events. See `EVENT_DECISIONS.md` for the review scope and the
-  limits of the native event format.
+- **Naval Staff Briefings (`campaign-events` v2.0.0):** revises all 100 event groups (stock,
+  modern and Cold War) with three balanced choices, removes inline `" Effects: ..."`
+  prompt clutter, and attaches the `event-readouts` runtime adapter (`event_readouts.py`)
+  for accurate hover tooltips, high-DPI caption scaling, and a docked readout bar across
+  all 202 events (100 `Events.dat` + 102 hardcoded `ExecuteGeneral`). See [EVENT_DECISIONS.md](EVENT_DECISIONS.md).
+- **Campaign QoL (`campaign-qol`):** 3-tier invasion rules (protected homelands, `allow_semi_home_invasions`
+  setting, large-colony scaling, peacetime neutral expeditions), verified coastal landing
+  coordinates (Black Sea, South America West Coast, Netherlands), prompt automation,
+  designer mouse-wheel, and bounded AI shipbuilding. See [RESEARCH_AND_QOL.md](RESEARCH_AND_QOL.md).
 - **Historical Decolonization - Player and AI:** adds automatic, dated
   self-government and independence transfers for territories still held by
   their historical administering power. Applies equally to player and AI.
@@ -48,10 +49,28 @@ is needed, set the `RTW3_PYTHON` environment variable to its executable path.
   month/year (merged from Week Beside Month, 16 November 2026). **Economy,
   construction, research, AI and durations are not rebalanced.** Use a separate
   test campaign. This is not yet a complete weekly simulation.
-- **Historical and Paper Hulls - 200,000t:** expands actual class ceilings and
-  CVL aircraft limits using researched built and unbuilt examples. Preserves
-  native machinery through 90,000 tons and uses a documented estimate above it.
-  See `HISTORICAL_HULLS.md` for limits, sources and retained design restrictions.
+- **Historical and Paper Hulls - 200,000t (`large-hulls` v0.7.0):** era- and
+  tech-progressive class ceilings (CL/CV/CVL/DD/CA/KE) and overall 200,000t
+  machinery/input range; preserves native TPS narrow-hull rules, tech/year gates,
+  armour physics, balance, AV/AMC caps, and CV/CVL minimums by default (opt-in
+  `free_rules: 1` for sandbox). See [HISTORICAL_HULLS.md](HISTORICAL_HULLS.md).
+- **Big Guns (`big-guns` v1.2.0):** calibres to 40 inches with scaled research
+  cost, AI adoption, shell-mass damage scaling, and automatic in-memory 40"
+  extension of `RTW3Loader`'s `Naval Guns +.dll` v0.8.9 (`gunnery_big_guns.py`).
+  See [BIG_GUNS.md](BIG_GUNS.md).
+- **Super-Superfiring Turrets (`super-superfiring-turret` v1.1.0):** `BB`/`BBB`
+  and `XX`/`XXX` turrets with superlinear barbette weight, topside load/capacity
+  penalties, `0x263` tech gate, and safe AI adoption. See
+  [SUPER_SUPERFIRING_TURRET.md](SUPER_SUPERFIRING_TURRET.md).
+- **Frigate Type (`frigate-test` v0.5.0):** true ship type 15 (`FF`) with
+  era-progressive KE/FF size tiers and escort class-identity checks (requires
+  Expanded Timeline). See [FRIGATE_TYPE.md](FRIGATE_TYPE.md).
+- **Nuclear Armageddon (`nuclear-armageddon`):** unlimited nuclear weapons toggle
+  for Expanded Timeline. See [NUCLEAR_ARMAGEDDON.md](NUCLEAR_ARMAGEDDON.md).
+- **Local-only packages:** `campaign-security` ([CAMPAIGN_SECURITY.md](CAMPAIGN_SECURITY.md)),
+  `live-cheats` ([CHEATS.md](CHEATS.md)), `in-game-submarines` ([MODERNIZATION.md](MODERNIZATION.md)),
+  `naval-gunnery-mod` (third-party `RTW3Loader` + `Naval Guns +.dll` v0.8.9), and
+  `naval-gunnery-2030` (1890–2030 `gunnery.ini` expansion for `RTW3Loader` + Timeline 2030).
 - **Extended Ship Graphics - 100 Saved Visuals:** optional companion to
   Historical and Paper Hulls. Raises the designer's added-graphics list from 25
   to 100; the separate builder can split detailed plan-view shapes into
@@ -100,8 +119,16 @@ original bytes, verifies backups, detects overlapping files, and restores the
 previous selection if an install operation fails. Mods can supply supported
 content files under Data, Designs, Flags, Images, Scenarios, ShipParts and Sounds,
 including built-in ship designs (`Data/IDes/*.tdf`) and hull, turret and equipment
-shapes (`Data/Graphics/*.hus`, `*.tus`, `*.eqs`). Executable/DLL replacements and arbitrary plugin scripts are not loaded by this
-version of the manager. Imports never execute package code.
+shapes (`Data/Graphics/*.hus`, `*.tus`, `*.eqs`).
+
+**External `Library` auto-discovery & `RTW3Loader` (`dll_loader`) approval:**
+Dropping a third-party mod folder directly into `Mods/Library/` is auto-discovered
+(`read_manifest(..., external=True)` fills missing optional fields via
+`normalize_external_manifest`). Packages that target `RTW3Loader` native-code
+files (`version.dll`, `RTW3Loader/mods/*.dll`, or `RTW3Loader/*.ini`) are blocked
+by default until explicitly approved by the user (`dll_loader: true` via the
+manager's approve action or `mod_loader.py add --allow-dll-loader`). Arbitrary
+Python scripts are still never executed from imported packages.
 
 **Runtime loader.** Runtime adapters attach after the official Steam-authenticated
 game starts. The calendar adapter discovers both calendar methods from Delphi

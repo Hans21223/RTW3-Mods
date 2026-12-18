@@ -193,6 +193,42 @@ class BBVTests(unittest.TestCase):
         self.assertEqual(self.carrier(navy.AV, caller=navy.BBV_TACTICAL[0]+5), 0)         # tactics: still an AV
         self.assertEqual([self.carrier(kind) for kind in (7, 9)], [0, 0])                # AMC, DD
 
+    def test_campaign_is_carrier_includes_bbv_and_flight_deck_av(self):
+        CSHIP, MAIN_PTR, NAT, DLIST, ITEMS, DESIGN = DATA+0x7000, DATA+0x7200, DATA+0x7400, DATA+0x7600, DATA+0x7640, SHIP
+        def check(kind, deck=1, aircraft=14, design_id=42, matched=True):
+            w = World()
+            w.vm.mem_write(CSHIP, bytes(0x100)); w.put(CSHIP+0x14, kind, 1); w.put(CSHIP+0xEB, aircraft)
+            w.put(CSHIP+0x61, 2); w.put(CSHIP+0x08, design_id)
+            w.vm.mem_write(DESIGN, bytes(0xA00)); w.put(DESIGN+0x18, design_id if matched else 999); w.put(DESIGN+0x9D9, deck, 1)
+            w.put(NAVY["main"], MAIN_PTR); w.put(MAIN_PTR, MAIN_PTR+0x10)
+            w.stubs[NAVY["nation"]] = lambda: NAT if (w.reg("EAX") == MAIN_PTR+0x10 and w.reg("EDX") == 2) else 0
+            w.put(NAT+0x119, DLIST); w.put(DLIST+4, ITEMS); w.put(DLIST+8, 1); w.put(ITEMS, DESIGN)
+            res = call(w, 0x82A5B4, EAX=CSHIP, EBX=0x1111, ECX=0x2222, EDX=0x3333, ESI=0x4444, EDI=0x5555)
+            self.assertEqual((w.reg("EBX"), w.reg("ECX"), w.reg("EDX"), w.reg("ESI"), w.reg("EDI")),
+                             (0x1111, 0x2222, 0x3333, 0x4444, 0x5555))
+            return res & 0xFF
+        # CV/CVL always 1; BB/BC/AV with FlightDeck=1 and AircraftCapacity>0 are 1
+        self.assertEqual([check(k) for k in (5, 6, 0, 1, navy.AV, 3, 9)], [1, 1, 1, 1, 1, 0, 0])
+        # Normal BB with floatplanes (FlightDeck=0), 0 aircraft, or missing design stays 0 (no GetDesignByID popup!)
+        self.assertEqual((check(0, deck=0), check(1, aircraft=0), check(0, matched=False)), (0, 0, 0))
+
+    def test_identify_ship_type_preserves_bbv_and_flight_deck_av(self):
+        TLIST = DATA+0x7800
+        def ident(kind, deck=1, aircraft=28, tons=56900, cal=16, turrets=2):
+            w = World(); w.vm.mem_write(SHIP, bytes(0xA00))
+            w.put(SHIP+0x9D3, kind, 1); w.put(SHIP+0x9D9, deck, 1); w.put(SHIP+0x9E0, aircraft)
+            w.put(SHIP+0x2C, tons); w.put(SHIP+0x6D, cal)
+            w.put(SHIP+0x9A, TLIST); w.put(TLIST+8, turrets)
+            return call(w, 0x946588, EAX=SHIP) & 0xFF
+        # BBV (BC Shiribeshi: 56,900 t, 28 a/c, 2x16" turrets, flight deck) and BB hybrid + flight-deck AV stay their type
+        self.assertEqual(ident(1), 1)
+        self.assertEqual(ident(0, cal=14, turrets=1), 0)
+        self.assertEqual(ident(navy.AV, aircraft=12, tons=12000, cal=5, turrets=0), navy.AV)
+        # Stripped-down BB/BC -> CV conversion (0 turrets or <= 8" main guns) still converts to CV (5)
+        self.assertEqual(ident(1, turrets=0), 5)
+        self.assertEqual(ident(0, cal=8, turrets=2), 5)
+        self.assertEqual(ident(5, cal=6, turrets=0), 5)
+
 
 class FrigateTests(unittest.TestCase):
     def name(self, year, kind=navy.KE):

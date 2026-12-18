@@ -155,6 +155,12 @@ class HeavyDPTests(unittest.TestCase):
             self.assertEqual(self.aa(calibre, loaded, battery), (value, kept), (calibre, loaded, battery))
 
 
+class ShaaFixTests(unittest.TestCase):
+    def test_shaa_battle_loader_checks_tech_1423_not_1900(self):
+        w = World()
+        self.assertEqual(bytes(w.vm.mem_read(AIR["shaa_fix"], 5)).hex(), "ba8f050000")
+
+
 class TankerTests(unittest.TestCase):
     FORMATION, BASE_SHIP, TYPE = DATA+0x4000, DATA+0x4800, DATA+0x5000
     REFUEL, LAND = tree.AERIAL_REFUELLING

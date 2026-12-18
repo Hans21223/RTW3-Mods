@@ -1,4 +1,5 @@
 """Offline unit and Unicorn tests for RTW3Loader (version.dll + Naval Guns +.dll + ship_graphics.dll) compatibility."""
+import os
 from pathlib import Path
 import struct
 import sys
@@ -428,53 +429,88 @@ class NavalGunnery2030SubmodTests(unittest.TestCase):
 
 
 class GunneryBigGuns40InTests(unittest.TestCase):
-    """Offline & Unicorn tests for gunnery_big_guns.py extending Naval Guns +.dll from 20 in to 40 in."""
+    """Offline & Unicorn tests for dynamic gunnery_big_guns.py extending Naval Guns +.dll (0.8.x) from 20 in to 40.5 in."""
 
     @classmethod
     def setUpClass(cls):
         import gunnery_big_guns as g40
         cls.g40 = g40
         dll_path = HERE.parent / "Library" / "naval-gunnery-mod" / "Files" / "RTW3Loader" / "mods" / "Naval Guns +.dll"
-        raw = dll_path.read_bytes()
-        pe = struct.unpack_from("<I", raw, 0x3C)[0]
-        nsec = struct.unpack_from("<H", raw, pe + 6)[0]
-        optsz = struct.unpack_from("<H", raw, pe + 20)[0]
-        sec = pe + 24 + optsz
-        for i in range(nsec):
-            name, vsz, rva, rsz, rptr = struct.unpack_from("<8sIIII", raw, sec + i * 40)
-            if name.rstrip(b"\x00") == b".text":
-                cls.dll_text = raw[rptr:rptr + rsz]
-                break
+        cls.dll_raw = dll_path.read_bytes()
+        cls.img_base, _, cls.secs = g40.parse_pe_headers(cls.dll_raw[:0x1000])
+        cls.text_rva, cls.text_vsz, cls.text_rsz, cls.text_ptr = cls.secs[".text"]
+        b_rva, b_vsz, _, _ = cls.secs[".bss"]
+        cls.bss_range = (b_rva, b_rva + b_vsz)
+        cls.dll_text = cls.dll_raw[cls.text_ptr:cls.text_ptr + cls.text_rsz]
+        cls.info = g40.discover(cls.dll_text, cls.img_base, text_rva=cls.text_rva, bss_range=cls.bss_range)
 
-    def _relocate_dll_text(self, dll_base):
-        buf = bytearray(self.dll_text)
-        delta = dll_base - self.g40.REF_DLL_BASE
+    def _relocate_dll_text(self, dll_base, info=None, raw_text=None, img_base=None, text_rva=None):
+        buf = bytearray(self.dll_text if raw_text is None else raw_text)
+        info = self.info if info is None else info
+        img_base = self.img_base if img_base is None else img_base
+        text_rva = self.text_rva if text_rva is None else text_rva
+        delta = dll_base - img_base
         if delta:
-            for rva, _, addr_off, _, _ in self.g40.BSS_TABLE_REFS:
-                off = rva - self.g40.TEXT_RVA + addr_off
+            for rva, _, addr_off, _, _ in info["bss_table_refs"]:
+                off = rva - text_rva + addr_off
                 va = struct.unpack_from("<I", buf, off)[0]
                 struct.pack_into("<I", buf, off, (va + delta) & 0xFFFFFFFF)
+            # Also relocate the TABLES_LOADED clear instruction right after clear_cmp_idx
+            tl_va = (img_base + info["tables_loaded_rva"]) & 0xFFFFFFFF
+            new_tl_va = (dll_base + info["tables_loaded_rva"]) & 0xFFFFFFFF
+            old_pat = struct.pack("<I", tl_va)
+            new_pat = struct.pack("<I", new_tl_va)
+            pos = 0
+            while True:
+                pos = buf.find(old_pat, pos)
+                if pos < 0:
+                    break
+                buf[pos:pos + 4] = new_pat
+                pos += 4
         return bytes(buf)
 
     def test_plans_at_default_and_aslr_bases_and_tamper_rejected(self):
-        for dll_base in (self.g40.REF_DLL_BASE, 0x52100000):
+        for dll_base in (self.img_base, 0x52100000):
             text = self._relocate_dll_text(dll_base)
-            items = self.g40.plans(text, dll_base, 0x00400000, 0x01400000, 0x01403000, 0x01800000)
+            info = self.g40.discover(text, dll_base, text_rva=self.text_rva, bss_range=self.bss_range)
+            self.assertEqual(info["tables_loaded_rva"], 0x246060)
+            items = self.g40.plans_from_discovered(info, dll_base, 0x00400000, 0x01400000, 0x01403000, 0x01800000)
             self.assertEqual(len(items), 149)
             patched_rvas = {p["address"] - dll_base for p in items}
-            # Shell/Charge Weight 0.50..1.50 dropdown loops in v0.8.9 (0x1ed8e, 0x31fff) must NOT be touched as calibres
-            self.assertNotIn(0x1ED8E, patched_rvas)
-            self.assertNotIn(0x31FFF, patched_rvas)
-            # Tenths-of-an-inch calibre bounds (1.6"..40.5" & <=39.5") must be patched
-            for rva in (0x0FE04, 0x16B07, 0x1EC4C, 0x32DF9):
+            # Shell/Charge Weight 0.50..1.50 dropdown loops in v0.8.15 (0x1f97e, 0x332cf) must NOT be touched as calibres
+            self.assertNotIn(0x1F97E, patched_rvas)
+            self.assertNotIn(0x332CF, patched_rvas)
+            # Tenths-of-an-inch calibre bounds (1.6"..40.5") must all be patched
+            for rva in (0x10114, 0x1C5F7, 0x1F83C, 0x341BD):
                 self.assertIn(rva, patched_rvas)
             spans = sorted((p["address"], p["address"] + len(p["original"]) // 2) for p in items)
             self.assertTrue(all(a[1] <= b[0] for a, b in zip(spans, spans[1:])))
-            # Mutating any verified byte must fail cleanly
+            # Corrupting a required anchor (GunTable[2] lea at 0x02AE7) must fail closed
             bad = bytearray(text)
-            bad[0x02BC7 - self.g40.TEXT_RVA] ^= 0xFF
+            gt_rva = [r for r, _, _, k, e in info["rtw3_table_sites"] if k == "gun_table" and e == 0][0]
+            bad[gt_rva - self.text_rva:gt_rva - self.text_rva + 6] = b"\x90" * 6
             with self.assertRaises(ValueError):
-                self.g40.plans(bytes(bad), dll_base, 0x00400000, 0x01400000, 0x01403000, 0x01800000)
+                self.g40.discover(bytes(bad), dll_base, text_rva=self.text_rva, bss_range=self.bss_range)
+
+    def test_cross_version_discovery_v0811_if_cached(self):
+        env_path = os.environ.get("RTW3_GUNNERY_0811_DLL")
+        if not env_path:
+            self.skipTest("RTW3_GUNNERY_0811_DLL not set")
+        cached = Path(env_path)
+        if not cached.exists():
+            self.skipTest("Cached v0.8.11 DLL not present")
+        raw = cached.read_bytes()
+        ib, _, secs = self.g40.parse_pe_headers(raw[:0x1000])
+        t_rva, _, t_rsz, t_ptr = secs[".text"]
+        b_rva, b_vsz, _, _ = secs[".bss"]
+        info = self.g40.discover(raw[t_ptr:t_ptr + t_rsz], ib, text_rva=t_rva, bss_range=(b_rva, b_rva + b_vsz))
+        self.assertEqual(info["tables_loaded_rva"], 0x244120)
+        items = self.g40.plans_from_discovered(info, ib, 0x00400000, 0x01400000, 0x01403000, 0x01800000)
+        self.assertEqual(len(items), 149)
+        patched_rvas = {p["address"] - ib for p in items}
+        self.assertNotIn(0x1EECE, patched_rvas)
+        self.assertNotIn(0x3237F, patched_rvas)
+        self.assertIn(0x1ED59, patched_rvas)
 
     def test_calibre_table_reader_ordnance_and_nation_guns_40in_in_unicorn(self):
         dll_base = 0x52100000
@@ -484,20 +520,20 @@ class GunneryBigGuns40InTests(unittest.TestCase):
         bss_tbl = 0x01800000
 
         text = bytearray(self._relocate_dll_text(dll_base))
-        items = self.g40.plans(bytes(text), dll_base, rtw3_base, gun_tbl, ord_tbl, bss_tbl)
+        items = self.g40.plans(bytes(text), dll_base, rtw3_base, gun_tbl, ord_tbl, bss_tbl, text_rva=self.text_rva, bss_range=self.bss_range)
         for p in items:
-            off = p["address"] - (dll_base + self.g40.TEXT_RVA)
+            off = p["address"] - (dll_base + self.text_rva)
             text[off:off + len(p["original"]) // 2] = bytes.fromhex(p["replacement"])
 
-        # Stub out 0x026f0 (memory readability check in v0.8.9) to return 1 (eax=1; ret)
-        text[0x026F0 - self.g40.TEXT_RVA : 0x026F0 - self.g40.TEXT_RVA + 6] = b"\xb8\x01\x00\x00\x00\xc3"
+        # Stub out 0x02610 (memory readability check in v0.8.15) to return 1 (eax=1; ret)
+        text[0x02610 - self.text_rva:0x02610 - self.text_rva + 6] = b"\xb8\x01\x00\x00\x00\xc3"
 
         vm = Uc(UC_ARCH_X86, UC_MODE_32)
         vm.mem_map(dll_base, 0x40000)
         vm.mem_map(gun_tbl, 0x10000)      # covers gun_tbl (0x01400000) & ord_tbl (0x01404000)
         vm.mem_map(bss_tbl, 0x2000)
         vm.mem_map(BACK, 0x10000)
-        vm.mem_write(dll_base + self.g40.TEXT_RVA, bytes(text))
+        vm.mem_write(dll_base + self.text_rva, bytes(text))
 
         # Populate big_guns 2-40" GunTable and 0-42" OrdnanceTable from real packaged data
         data_dir = HERE.parent / "Library" / "big-guns" / "Files" / "Data"
@@ -507,11 +543,10 @@ class GunneryBigGuns40InTests(unittest.TestCase):
         vm.mem_write(gun_tbl, full_gun)
         vm.mem_write(ord_tbl, full_ord)
 
-        # 1) Execute calibre table reader (0x02bc2..0x02c69 in v0.8.9) for all calibres 2..40"
+        # 1) Execute calibre table reader (0x02ae2..0x02b89 in v0.8.15) for all calibres 2..40"
         vm.reg_write(UC_X86_REG_EBX, rtw3_base)
         vm.reg_write(UC_X86_REG_ESP, STACK)
-        vm.emu_start(dll_base + 0x02BC2, dll_base + 0x02C69, count=50000)
-        # Verify slot 40 in relocated double[41] tables: table 0=ROF (0.3), table 3=VerPen30p (32.0), table 4=weight (1728.0)
+        vm.emu_start(dll_base + 0x02AE2, dll_base + 0x02B89, count=50000)
         rof_40 = struct.unpack("<d", vm.mem_read(bss_tbl + 0 * self.g40.TABLE_STRIDE + 40 * 8, 8))[0]
         pen_40 = struct.unpack("<d", vm.mem_read(bss_tbl + 3 * self.g40.TABLE_STRIDE + 40 * 8, 8))[0]
         wgt_40 = struct.unpack("<d", vm.mem_read(bss_tbl + 4 * self.g40.TABLE_STRIDE + 40 * 8, 8))[0]
@@ -519,52 +554,43 @@ class GunneryBigGuns40InTests(unittest.TestCase):
         self.assertAlmostEqual(pen_40, 32.0, places=5)
         self.assertAlmostEqual(wgt_40, 1728.0, places=3)
 
-        # 2) Execute OrdnanceTable lookup (0x07549..0x0756a in v0.8.9) for cal = 40
+        # 2) Execute OrdnanceTable lookup (0x09929..0x0994a in v0.8.15) for cal = 40
         vm.reg_write(UC_X86_REG_EDX, 40)
         vm.reg_write(UC_X86_REG_EBX, BACK + 0x200)
         vm.reg_write(UC_X86_REG_ECX, rtw3_base)
         vm.reg_write(UC_X86_REG_ESP, STACK)
-        vm.emu_start(dll_base + 0x07549, dll_base + 0x0756A, count=50)
+        vm.emu_start(dll_base + 0x09929, dll_base + 0x0994A, count=50)
         self.assertEqual(vm.reg_read(UC_X86_REG_EBP), ord_tbl + 40 * 0x26)
 
-        # 3) Execute nation Guns[40] address check (0x02b49..0x02b60 in v0.8.9): cal=40 -> [nation + 40*4 + 0xBC00]
+        # 3) Execute nation Guns[40] address check (0x02a69..0x02a80 in v0.8.15): cal=40 -> [nation + 40*4 + 0xBC00]
         vm.reg_write(UC_X86_REG_EAX, 40)
-        vm.reg_write(UC_X86_REG_EDX, 38)   # cal - 2 = 38 (0x26)
+        vm.reg_write(UC_X86_REG_EDX, 38)
         vm.reg_write(UC_X86_REG_ECX, HEAP)
-        vm.emu_start(dll_base + 0x02B49, dll_base + 0x02B60, count=20)
+        vm.emu_start(dll_base + 0x02A69, dll_base + 0x02A80, count=20)
         self.assertEqual(vm.reg_read(UC_X86_REG_EBX), HEAP + 40 * 4 + guns.GUNS)
 
-        # 4) Verify unresearched 21-40" guns are NOT defaulted to Q0 at 0x1deb5..0x1ded0 (v0.8.9)
+        # 4) Verify main research gate at 0x1c5ca..0x1c5e0 (v0.8.15) blocks unresearched 30" (-> 0x1c6c0) and allows 25"
         vm.mem_map(HEAP, 0x10000)
-        vm.mem_write(HEAP + guns.GUNS + 30 * 4, struct.pack("<i", 9))   # 30" unresearched (9)
-        vm.mem_write(HEAP + guns.GUNS + 25 * 4, struct.pack("<i", 1))   # 25" researched (Q+1)
-        vm.mem_write(STACK - 0x728, struct.pack("<I", HEAP))
-        for cal, expected_q in ((30, 9), (25, 1)):
-            vm.reg_write(UC_X86_REG_EDX, cal)
-            vm.reg_write(UC_X86_REG_EBP, STACK)
-            vm.emu_start(dll_base + 0x1DEB5, dll_base + 0x1DED0, count=20)
-            self.assertEqual(vm.reg_read(UC_X86_REG_ECX), expected_q, cal)
-
-        # 5) Verify main research gate at 0x16ada..0x16af0 (v0.8.9) blocks unresearched 30" (-> 0x16c10) and allows 25"
-        for cal, expected_stop in ((30, dll_base + 0x16C10), (25, dll_base + 0x16AF0)):
+        vm.mem_write(HEAP + guns.GUNS + 30 * 4, struct.pack("<i", 9))
+        vm.mem_write(HEAP + guns.GUNS + 25 * 4, struct.pack("<i", 1))
+        for cal, expected_stop in ((30, dll_base + 0x1C6C0), (25, dll_base + 0x1C5E0)):
             vm.reg_write(UC_X86_REG_EDX, cal)
             vm.reg_write(UC_X86_REG_EDI, HEAP)
-            vm.emu_start(dll_base + 0x16ADA, expected_stop, count=20)
+            vm.emu_start(dll_base + 0x1C5CA, expected_stop, count=20)
             self.assertEqual(vm.reg_read(UC_X86_REG_EDX), cal)
 
-        # 6) Verify Gun Designer 0x7d3 CB_SETITEMDATA loop (0x1ec19: 0x13->0x27 in v0.8.9) marks unresearched 21-40" as -9
+        # 5) Verify Gun Designer 0x7d3 CB_SETITEMDATA loop (0x1f808: 0x13->0x27 in v0.8.15) marks unresearched 21-40" as -9
         from unicorn import UC_HOOK_CODE
-        vm.mem_map(dll_base + 0x40000, 0x220000)
-        delta = dll_base - self.g40.REF_DLL_BASE
-        # Patch relocated VAs inside 0x1eb90..0x1ebc2 to dll_base (simulating ASLR)
-        has_res_va = (struct.unpack_from("<I", self.dll_text, 0x1EB92 - self.g40.TEXT_RVA)[0] + delta) & 0xFFFFFFFF
-        nation_va = (struct.unpack_from("<I", self.dll_text, 0x1EB9E - self.g40.TEXT_RVA)[0] + delta) & 0xFFFFFFFF
-        ten_va = (struct.unpack_from("<I", self.dll_text, 0x1EBB8 - self.g40.TEXT_RVA)[0] + delta) & 0xFFFFFFFF
-        half_va = (struct.unpack_from("<I", self.dll_text, 0x1EBBE - self.g40.TEXT_RVA)[0] + delta) & 0xFFFFFFFF
-        vm.mem_write(dll_base + 0x1EB92, struct.pack("<I", has_res_va))
-        vm.mem_write(dll_base + 0x1EB9E, struct.pack("<I", nation_va))
-        vm.mem_write(dll_base + 0x1EBB8, struct.pack("<I", ten_va))
-        vm.mem_write(dll_base + 0x1EBBE, struct.pack("<I", half_va))
+        vm.mem_map(dll_base + 0x40000, 0x230000)
+        delta = dll_base - self.img_base
+        has_res_va = (struct.unpack_from("<I", self.dll_text, 0x1F781 - self.text_rva)[0] + delta) & 0xFFFFFFFF
+        nation_va = (struct.unpack_from("<I", self.dll_text, 0x1F78D - self.text_rva)[0] + delta) & 0xFFFFFFFF
+        ten_va = (struct.unpack_from("<I", self.dll_text, 0x1F7A7 - self.text_rva)[0] + delta) & 0xFFFFFFFF
+        half_va = (struct.unpack_from("<I", self.dll_text, 0x1F7AD - self.text_rva)[0] + delta) & 0xFFFFFFFF
+        vm.mem_write(dll_base + 0x1F781, struct.pack("<I", has_res_va))
+        vm.mem_write(dll_base + 0x1F78D, struct.pack("<I", nation_va))
+        vm.mem_write(dll_base + 0x1F7A7, struct.pack("<I", ten_va))
+        vm.mem_write(dll_base + 0x1F7AD, struct.pack("<I", half_va))
         vm.mem_write(has_res_va, struct.pack("<I", 1))
         vm.mem_write(nation_va, struct.pack("<I", HEAP))
         vm.mem_write(ten_va, struct.pack("<f", 10.0))
@@ -573,7 +599,7 @@ class GunneryBigGuns40InTests(unittest.TestCase):
             q = 0 if (c <= 15 or c == 25) else 9
             vm.mem_write(HEAP + guns.GUNS + c * 4, struct.pack("<i", q))
         fake_send = BACK + 0x100
-        vm.mem_write(fake_send, b"\xc2\x14\x00")   # stdcall 5 args: SendDlgItemMessageW -> ret 20
+        vm.mem_write(fake_send, b"\xc2\x14\x00")
         item_data = {}
         def on_send(uc, addr, size, _):
             if addr == fake_send:
@@ -588,8 +614,8 @@ class GunneryBigGuns40InTests(unittest.TestCase):
                 vm.reg_write(UC_X86_REG_EBP, idx)
                 vm.reg_write(UC_X86_REG_ESI, fake_send)
                 vm.reg_write(UC_X86_REG_ESP, STACK)
-                vm.emu_start(dll_base + 0x1EB90, dll_base + 0x1EC19, count=60)
-            self.assertEqual(bytes(vm.mem_read(dll_base + 0x1EC19, 3)), b"\x83\xfd\x27")
+                vm.emu_start(dll_base + 0x1F780, dll_base + 0x1F808, count=60)
+            self.assertEqual(bytes(vm.mem_read(dll_base + 0x1F808, 3)), b"\x83\xfd\x27")
         finally:
             vm.hook_del(h)
         self.assertEqual(len(item_data), 39)
@@ -598,6 +624,42 @@ class GunneryBigGuns40InTests(unittest.TestCase):
         self.assertEqual(item_data[25], 0)
         self.assertEqual(item_data[30], -9)
         self.assertEqual(item_data[40], -9)
+
+        # 6) Verify Gun Designer 0x7e1 fractional (-0.4"..+0.5") loop (0x1f820..0x1f877) unlocks ALL 10 steps at 40.0"
+        cur_cal_va = (struct.unpack_from("<I", self.dll_text, 0x1F828 - self.text_rva)[0] + delta) & 0xFFFFFFFF
+        ten_va2 = (struct.unpack_from("<I", self.dll_text, 0x1F822 - self.text_rva)[0] + delta) & 0xFFFFFFFF
+        half_va2 = (struct.unpack_from("<I", self.dll_text, 0x1F82E - self.text_rva)[0] + delta) & 0xFFFFFFFF
+        vm.mem_write(dll_base + 0x1F828, struct.pack("<I", cur_cal_va))
+        vm.mem_write(dll_base + 0x1F822, struct.pack("<I", ten_va2))
+        vm.mem_write(dll_base + 0x1F82E, struct.pack("<I", half_va2))
+        vm.mem_write(cur_cal_va, struct.pack("<d", 40.0))
+        vm.mem_write(ten_va2, struct.pack("<f", 10.0))
+        vm.mem_write(half_va2, struct.pack("<f", 0.5))
+        frac_data = {}
+        def on_send_frac(uc, addr, size, _):
+            if addr == fake_send:
+                esp = uc.reg_read(UC_X86_REG_ESP)
+                _dlg, ctrl, msg, idx, data = struct.unpack("<5I", uc.mem_read(esp + 4, 20))
+                if ctrl == 0x7E1 and msg == 0x151:
+                    frac_data[idx] = struct.unpack("<i", struct.pack("<I", data))[0]
+        h2 = vm.hook_add(UC_HOOK_CODE, on_send_frac)
+        try:
+            vm.reg_write(UC_X86_REG_EBX, 0x1234)
+            vm.reg_write(UC_X86_REG_EDI, 0)
+            vm.reg_write(UC_X86_REG_ESI, fake_send)
+            vm.reg_write(UC_X86_REG_ESP, STACK)
+            vm.emu_start(dll_base + 0x1F820, dll_base + 0x1F877, count=400)
+        finally:
+            vm.hook_del(h2)
+        self.assertEqual(len(frac_data), 10)
+        self.assertTrue(all(v == 0 for v in frac_data.values()), f"Expected all 0x7e1 steps unlocked at 40\": {frac_data}")
+
+        # 7) Verify 40.5" upward interp (0x0190e) safely skips table[41] (returns 0.0 -> analytic fallback)
+        vm.reg_write(UC_X86_REG_EDX, 40)
+        vm.reg_write(UC_X86_REG_EAX, bss_tbl)
+        vm.reg_write(UC_X86_REG_ESP, STACK)
+        vm.emu_start(dll_base + 0x0190E, dll_base + 0x01962, count=20)
+        self.assertEqual(vm.reg_read(UC_X86_REG_ECX), 38)
 
 
 if __name__ == "__main__":

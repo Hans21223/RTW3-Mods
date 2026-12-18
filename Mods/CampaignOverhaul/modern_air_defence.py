@@ -57,7 +57,7 @@ RADIUS = 0x96CA6C                        # GetCombatRadiusInNm(EAX aircraft type
 # points), at [EBX] (a formation's status), at [EBP-8] (AI strike targets). Estimates of enemy ranges stay native.
 RADIUS_CALLS = dict(ebx=(0x8CDA5D, 0x8CDBC0, 0x8CE1E3, 0x8CE8BA, 0x6F8D92, 0x6F912E, 0x6FAEC1, 0x6FAEE1, 0x6FAF01,
                          0x8D57CB, 0x979EDB), slot=(0x964072, 0x9640F9), frame=(0x8CEA1F,))
-HEAVY_DP = {7: 5, 8: 4}                  # calibre: heavy AA a DP gun counts (one more with an autoloader)
+HEAVY_DP = {7: 3, 8: 2}                  # calibre: heavy AA a DP gun counts (one more with an autoloader; 6" is 5/6)
 HEAVY_DP_RESEARCH = (1404, 520)          # 6 in dual purpose mounting (1934), 7 and 8 in autoloader (1945)
 DESIGNER_NATION = 0xC63                  # the designer form's nation, which the native DP rule asks
 MISSILE = dict(kind=0x28, side=0x3E)       # a missile object: its code (HandleHit calibre), its launcher's battle side
@@ -74,12 +74,15 @@ WINDOWS = (
     (0x95FF20, 0x18, "938a6f3b3cdda84b30ffdac279dbce43be4a6253803c784613c21c73f46b8f57"),   # SAMs at aircraft: aircraft a hit strikes
     (0x95274C, 0x40, "202b0cb4094c139f69cc6a1aea6ac97ba7bab0cf014400e677cffca48b8e2f97"),   # DPPossible: barrels, calibre switch
     (0x950270, 0x20, "6c4f2ac420c910eaffbc21caeda35c0479bd81d08f0c739827f034b20c86aadb"),   # GetCalibreAAvalue: entry, calibre switch
+    (0x6ACC50, 0x20, "d4e7eb4bf91fc86a4b67ffa967ab443068bc3aae740a20842c2ea62786ea8722"),   # battle tech loader: SHAA 1900 bug
 )
 SITES = (("value", 0x9170BA, "80be8600000000"), ("range", 0x960DA5, "e8d2edffff"), ("reset", 0x960D18, "33c08945d8"),
          ("add", 0x960E7C, "017dd885ff"), ("add2", 0x960FB2, "017dd885ff"), ("kill", 0x9612B6, "ba01000000"),
          ("damage", 0x96134C, "ba01000000"), ("sam_air", 0x95FF2F, "85f60f8c66010000"),
          ("dp_rule", 0x952778, "83c0fd83e802"), ("aa_value", 0x950270, "53565733db"),
          ("fuel", 0x974CF9, "8943285bc3"))                  # SetFullFuelLoad: mov [ebx+28h],eax / pop ebx / ret
+# Vanilla bugfix: battle tech loader at 0x6ACC58 checks tech 1900 (Guided bomb) instead of 1423 (Large shrapnel AA shells).
+SHAA_FIX = (0x6ACC58, "ba6c070000", "ba8f050000")
 CALLS = {"range": "range", "reset": "reset", "add": "add", "add2": "add", "kill": "spread", "damage": "spread"}
 NATIVE = dict(count_guns=0x916F24, value_back=0x9170C1, heavy_range=0x95FB7C, random=0x307834, is_carrier=0x950090,
               battle_log=0xA80114, sam_air_skip=0x96009D, sam_air_back=0x95FF37, dp_back=0x95277E, dp_tail=0x9527DA,
@@ -98,9 +101,13 @@ def discover(blob, base, normalized):
     for name, address, original in SITES:
         if blob[address-BASE:address-BASE+len(original)//2].hex() != original:
             raise ValueError("Air defence refuses changed native code at "+hex(address)+".")
+    shaa_addr, shaa_old, _ = SHAA_FIX
+    if blob[shaa_addr-BASE:shaa_addr-BASE+len(shaa_old)//2].hex() != shaa_old:
+        raise ValueError("Air defence refuses changed native code at "+hex(shaa_addr)+".")
     import modern_combat as combat
     delta = base-BASE
     info = {k: v+delta for k, v in {**NATIVE, **{k: combat.NATIVE[k] for k in ("has_research", "nation")}}.items()}
+    info["shaa_fix"] = shaa_addr+delta
     info["main"] = struct.unpack_from("<I", blob, combat.MAIN_LOAD-BASE+1)[0]
     if blob[DESIGNER_LOAD-BASE] != 0xA1:
         raise ValueError("Air defence refuses changed native code at "+hex(DESIGNER_LOAD)+".")
@@ -302,4 +309,5 @@ def build(page, info, has_special, doctrine, side_nation=None):
         for address in sites:
             plans.append(patch("Air defence: tanker range", address, b"\xe8"+struct.pack("<i", n["radius"]-address-5),
                                b"\xe8"+struct.pack("<i", radius_entry[kind]-address-5)))
+    plans.append(patch("Air defence: shaa_1423_fix", n["shaa_fix"], bytes.fromhex(SHAA_FIX[1]), bytes.fromhex(SHAA_FIX[2])))
     return blocks, plans

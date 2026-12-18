@@ -497,6 +497,70 @@ class LoaderTests(unittest.TestCase):
         loader.apply([])
         self.assertFalse((self.game / "version.dll").exists())
 
+    def test_atomic_copy_skips_identical_destination_and_reports_locked_file(self):
+        src = self.root / "version.dll"
+        dst = self.game / "version.dll"
+        src.write_bytes(b"MZ-identical")
+        dst.write_bytes(b"MZ-identical")
+        with patch.object(loader.shutil, "copy2", side_effect=AssertionError("should not rewrite identical file")):
+            loader.atomic_copy(src, dst)
+        self.assertFalse(dst.with_name(dst.name + ".rtwmod-tmp").exists())
+
+        src.write_bytes(b"MZ-updated")
+        err = PermissionError(13, "Access is denied")
+        err.winerror = 5
+        with patch.object(Path, "replace", side_effect=err):
+            with self.assertRaisesRegex(ValueError, r"Cannot replace version\.dll.*WinError 5.*Task Manager"):
+                loader.atomic_copy(src, dst)
+        self.assertFalse(dst.with_name(dst.name + ".rtwmod-tmp").exists())
+        self.assertEqual(dst.read_bytes(), b"MZ-identical")
+
+    def test_process_candidates_ignores_zero_thread_and_exited_zombies(self):
+        import ctypes as c
+        import weekly_runtime as rt
+
+        entries = [
+            (101, 0, "RTW3.exe"),   # 0-thread zombie
+            (102, 1, "RTW3.exe"),   # exited zombie (exit_code = 0)
+            (103, 4, "RTW3.exe"),   # live game (exit_code = 259 STILL_ACTIVE)
+        ]
+        game_exe = str(self.game / "RTW3.exe")
+        idx = {"i": 0}
+        closed = []
+
+        def fill(ptr, item):
+            entry = c.cast(ptr, c.POINTER(rt.PROCESSENTRY32)).contents
+            entry.th32ProcessID, entry.cntThreads, entry.szExeFile = item
+
+        class FakeKernel:
+            def CreateToolhelp32Snapshot(self, flags, pid): return 999
+            def Process32FirstW(self, snap, ptr):
+                idx["i"] = 0
+                fill(ptr, entries[0])
+                return 1
+            def Process32NextW(self, snap, ptr):
+                idx["i"] += 1
+                if idx["i"] >= len(entries):
+                    return 0
+                fill(ptr, entries[idx["i"]])
+                return 1
+            def OpenProcess(self, access, inherit, pid): return 1000 + pid
+            def GetExitCodeProcess(self, handle, ptr):
+                c.cast(ptr, c.POINTER(c.wintypes.DWORD)).contents.value = 259 if handle == 1103 else 0
+                return 1
+            def QueryFullProcessImageNameW(self, handle, flags, buf, length_ptr):
+                buf.value = game_exe
+                return 1
+            def CloseHandle(self, handle):
+                closed.append(handle)
+                return 1
+
+        with patch.object(rt, "K", FakeKernel()):
+            found = rt.process_candidates()
+        self.assertEqual(found, [(103, self.game / "RTW3.exe")])
+        # Snapshot + both opened handles (102 and 103) were closed; 101 was skipped before OpenProcess.
+        self.assertEqual(set(closed), {999, 1102, 1103})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

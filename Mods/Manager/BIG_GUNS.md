@@ -38,6 +38,15 @@ It refuses to attach once a campaign or nation is loaded, and stays attached whi
   Live Cheats battle ammo refill accepts main calibres up to 40 in.
 - Other adapters' audits read these changes back as native code (`modern_research.normalize`), and the
   live-cheats research button finds the gun levels wherever they are.
+- **RTW3Loader / Naval Guns +.dll v0.8.9 runtime bridge (`gunnery_big_guns.py` & `mirror_native=True`):**
+  When `RTW3Loader` (`version.dll`) and `Naval Guns +.dll` v0.8.9 are loaded in `RTW3.exe`, `big_guns.attach()`
+  enables `mirror_native=True` (keeping native `Guns[2..20]` mirrored for third-party readers) and runs
+  `Mods/CampaignOverhaul/gunnery_big_guns.py` to patch `Naval Guns +.dll` **in memory only** (zero edits to the
+  DLL on disk, ASLR relocation-aware): reallocates its 5 ballistics/ordnance `double[]` tables from 21 to 41 slots
+  (`2-40 in`), redirects all 55 `TBuilderNation.Guns[]` (`+0x11D -> +0xBC00`) references, and triggers a clean
+  2-40" table reload. See `Mods/Manager/test_rtw3loader_compat.py`.
+  For Extended Timeline campaigns, the optional local-only `naval-gunnery-2030` package extends
+  `RTW3Loader/gunnery.ini` to 2030 (5 modern propellants, 4 autoloading breeches, `VelMax=4200 ft/s`).
 
 ## Not changed
 

@@ -37,14 +37,14 @@ class SiteTests(unittest.TestCase):
     def test_all_but_identity_and_owned_reads_are_rerouted(self):
         info, image, plans = built(owned=[(0x950090, 7), (0x813ED5, 5)])
         rerouted = {address for address, _ in info["reroute"]}
-        self.assertEqual((len(rerouted), info["skipped"], len(ff.IDENTITY)), (1637-14-2, [0x813ED5, 0x950090], 14))
+        self.assertEqual((len(rerouted), info["skipped"], len(ff.IDENTITY)), (1637-16-2, [0x813ED5, 0x950090], 16))
         self.assertFalse(rerouted & set(ff.IDENTITY))
         reads = [p for p in plans if p["label"] == "Frigate type: read"]
         self.assertEqual(len(reads), len(rerouted))
         for plan in reads:   # a call into the routines, padded to the instruction's length
             new = bytes.fromhex(plan["replacement"])
             self.assertEqual((new[0], len(new)), (0xE8, len(bytes.fromhex(plan["original"]))))
-            self.assertTrue(ALLOCATION+0x1000 <= plan["address"]+5+struct.unpack_from("<i", new, 1)[0] < ALLOCATION+len(image))
+            self.assertTrue(ALLOCATION+ff.THUNKS_OFFSET <= plan["address"]+5+struct.unpack_from("<i", new, 1)[0] < ALLOCATION+len(image))
 
     def test_each_routine_gives_the_native_result_and_reads_a_frigate_as_a_corvette(self):
         rng = random.Random(7)
@@ -79,7 +79,7 @@ class SiteTests(unittest.TestCase):
         native = dict.fromkeys(("table", "default_case", "case_tail", "ke_rule", "suggest", "torpedoes", "class_ok",
                                 "class_error", "auto", "auto_done"), 0x200000)
         image, _ = ff.build(0x100000, dict(delta=0, reroute=reroute, native=dict(native, open=[])))
-        self.assertEqual(image[0x1000:], b"".join(ff.thunk(c, ff.DD if a in ff.VISUAL else ff.KE) for a, c in reroute))
+        self.assertEqual(image[ff.THUNKS_OFFSET:], b"".join(ff.thunk(c, ff.DD if a in ff.VISUAL else ff.KE) for a, c in reroute))
 
 
 class IdentityTests(unittest.TestCase):
@@ -200,7 +200,8 @@ class ClassRuleTests(unittest.TestCase):
                 (ff.KE, 2500, 1940, False, None), (ff.KE, 2501, 1940, False, ke),
                 (ff.KE, 3500, 1955, True, None), (ff.KE, 3501, 1955, False, ke),
                 (ff.KE, 4500, 1990, True, None), (ff.KE, 4501, 1990, False, ke), (ff.KE, 199, 1990, False, ke),
-                (ff.FF, 1499, 1990, False, frigate), (ff.FF, 2500, 1945, False, None), (ff.FF, 2501, 1945, False, frigate),
+                (ff.FF, 1499, 1990, False, frigate), (ff.FF, 2000, 1937, False, frigate),
+                (ff.FF, 2500, 1938, False, None), (ff.FF, 2500, 1945, False, None), (ff.FF, 2501, 1945, False, frigate),
                 (ff.FF, 4500, 1960, True, None), (ff.FF, 4501, 1960, True, frigate),
                 (ff.FF, 6500, 1990, True, None), (ff.FF, 6501, 1990, False, frigate),
                 (ff.FF, 8500, 2000, True, None), (ff.FF, 8501, 2000, False, frigate),
@@ -211,6 +212,7 @@ class ClassRuleTests(unittest.TestCase):
         w = self.world(frigate=True)
         for kind, tons, year, cal, belt, fd, suggested, kept in (
                 (ff.FF, 5000, 1990, 5, 0, 0, 9, ff.KE),       # 1990 FF <= 6500t kept
+                (ff.FF, 2000, 1937, 5, 0, 0, 9, 9),           # pre-1938 FF rejected
                 (ff.FF, 5000, 1960, 5, 0, 0, 9, 9),           # 1960 FF > 4500t rejected
                 (ff.FF, 8500, 2000, 6, 2, 0, 9, ff.KE),       # 2000 FF <= 8500t, 6"/1" kept
                 (ff.FF, 9000, 2000, 5, 0, 0, 9, 9),           # over 2000 FF cap
@@ -229,6 +231,194 @@ class ClassRuleTests(unittest.TestCase):
             self.assertEqual((w.reg("EBX") & 0xFF, w.reg("ECX"), w.reg("EDX")), (kept, 0x1111, 0x2222),
                              (kind, tons, year, cal, belt, fd))
             self.assertEqual(bool(w.reg("EFLAGS") & 0x40), kept == 0x11)
+
+    def test_frigate_strategic_bonuses_fs_upkeep_and_asw(self):
+        w = self.world(frigate=True)
+        cship = DATA + 0x15000
+        # 1. ColonialTonnageValue epilogue (0x825C86): 1.5x for FF (15), unchanged for KE (10) & DD (9).
+        for kind, raw_fs, expected in ((ff.FF, 4000, 6000), (ff.FF, 2501, 3752), (ff.KE, 4000, 4000), (9, 4000, 4000)):
+            w.vm.mem_write(cship, bytes(0x40)); w.put(cship + 0x14, kind, 1)
+            frame = STACK + 0x9000; w.put(frame - 4, raw_fs)
+            sp = STACK + 0x8000
+            # Stack pops: edi, esi, ebx, ecx, ecx, ebp, ret_ip
+            w.vm.mem_write(sp, struct.pack("<7I", 1, 2, 3, 4, 5, 6, 0x300400))
+            for name, val in dict(EBX=cship, EBP=frame, ESP=sp).items():
+                w.vm.reg_write(globals()["UC_X86_REG_" + name], val)
+            w.vm.emu_start(0x825C86, 0x300400, count=200)
+            self.assertEqual((w.reg("EIP"), w.reg("EAX")), (0x300400, expected), ("FS", kind, raw_fs))
+        # 2. GetShipMaintenanceCost epilogue (0x729F48): -25% for FF (15), unchanged for KE (10).
+        for kind, raw_cost, expected in ((ff.FF, 400, 300), (ff.FF, 100, 75), (ff.KE, 400, 400), (9, 400, 400)):
+            w.vm.mem_write(cship, bytes(0x40)); w.put(cship + 0x14, kind, 1)
+            sp = STACK + 0x8000
+            # Stack pops: ecx, edx, ebp, edi, esi, ebx, ret_ip
+            w.vm.mem_write(sp, struct.pack("<7I", 1, 2, 3, 4, 5, 6, 0x300400))
+            for name, val in dict(EBX=cship, ESI=raw_cost, ESP=sp).items():
+                w.vm.reg_write(globals()["UC_X86_REG_" + name], val)
+            w.vm.emu_start(0x729F48, 0x300400, count=200)
+            self.assertEqual((w.reg("EIP"), w.reg("EAX")), (0x300400, expected), ("upkeep", kind, raw_cost))
+        # 3. GetASWValue epilogue (0x813F87): +25% for FF (15), unchanged for KE (10) & DD (9).
+        for kind, raw_asw, expected in ((ff.FF, 12, 15), (ff.FF, 20, 25), (ff.KE, 12, 12), (9, 12, 12)):
+            w.vm.mem_write(SHIP, bytes(0xA00)); w.put(SHIP + ff.TYPE, kind, 1)
+            sp = STACK + 0x8000
+            # Stack pops: ebp, edi, esi, ebx, ret_ip
+            w.vm.mem_write(sp, struct.pack("<5I", 1, 2, 3, 4, 0x300400))
+            for name, val in dict(EBX=SHIP, ESI=raw_asw, ESP=sp).items():
+                w.vm.reg_write(globals()["UC_X86_REG_" + name], val)
+            w.vm.emu_start(0x813F87, 0x300400, count=200)
+            self.assertEqual((w.reg("EIP"), w.reg("EAX")), (0x300400, expected), ("ASW", kind, raw_asw))
+
+    def test_dd_to_ff_reclassification_clones_deduplicates_and_preserves_sisters(self):
+        w = self.world(frigate=True)
+        n = ff.NATIVE
+        form = DATA + 0x16000
+        lv = DATA + 0x16400
+        lv_item = DATA + 0x16500
+        popup = DATA + 0x16600
+        popup_items = DATA + 0x16700
+        main_obj = DATA + 0x16800
+        nation = DATA + 0x16900
+        designs_list = DATA + 0x16A00
+        designs_items = DATA + 0x16B00
+        orig_tship = DATA + 0x17000
+        cship1 = DATA + 0x18000
+        cship2 = DATA + 0x18100
+        cship3 = DATA + 0x18200
+        next_alloc = [DATA + 0x19000]
+        next_str = [DATA + 0x1B000]
+        next_id = [201]
+
+        def alloc_wstr(text):
+            a = next_str[0]
+            raw = struct.pack("<HHiI", 1200, 2, -1, len(text)) + text.encode("utf-16-le") + b"\0\0"
+            w.vm.mem_write(a, raw)
+            next_str[0] = (a + len(raw) + 15) & ~15
+            return a + 12
+
+        def read_wstr(ptr):
+            if not ptr: return ""
+            return bytes(w.vm.mem_read(ptr, 2 * w.get(ptr - 4))).decode("utf-16-le")
+
+        # Wire form, popup, main, nation, and original DD class "Fletcher" (DesignID=101)
+        w.put(form + 0x594, lv)
+        w.put(form + 0x3204, 0)  # player nation idx = 0
+        w.put(popup + 0x44, popup_items)
+        w.put(0x9F7A70, DATA + 0x16780); w.put(DATA + 0x16780, main_obj)
+        w.put(nation + 0x119, designs_list)
+        w.put(designs_list + 4, designs_items); w.put(designs_list + 8, 1)
+        w.put(designs_items, orig_tship)
+        w.vm.mem_write(orig_tship, bytes(0xA40))
+        w.put(orig_tship, 0x935898)  # TShip VMT
+        w.put(orig_tship + 0x04, alloc_wstr("Fletcher"))
+        w.put(orig_tship + 0x18, 101)
+        w.put(orig_tship + 0x2C, 2400)
+        w.put(orig_tship + ff.TYPE, ff.DD, 1)
+
+        def init_cship(addr, kind=ff.DD, tons=2400, nation_idx=0, build_mo=0, status=0, did=101):
+            w.vm.mem_write(addr, bytes(0xC0))
+            w.put(addr + 0x08, did); w.put(addr + 0x14, kind, 1); w.put(addr + 0x25, build_mo)
+            w.put(addr + 0x2B, tons); w.put(addr + 0x61, nation_idx); w.put(addr + 0xAC, status, 1)
+
+        for cs in (cship1, cship2, cship3):
+            init_cship(cs)
+
+        # Stubs for VCL menu, TList, TShip clone, UnicodeString helpers, and UI refresh
+        events = dict(menu_added=[], enabled=[], visible=[], clones=0, refreshed=0)
+        selected_ship = [cship1]
+
+        def stub_lv_sel():
+            if not selected_ship[0]: return 0
+            w.put(lv_item + 0x28, selected_ship[0])
+            return lv_item
+
+        def stub_menu_create():
+            m = next_alloc[0]; next_alloc[0] += 0x100
+            return m
+
+        def stub_tship_create():
+            events["clones"] += 1
+            t = next_alloc[0]; next_alloc[0] += 0xB00
+            w.vm.mem_write(t, bytes(0xA40))
+            return t
+
+        def stub_tlist_add():
+            lst, item = w.reg("EAX"), w.reg("EDX")
+            cnt = w.get(lst + 8)
+            w.put(w.get(lst + 4) + cnt * 4, item)
+            w.put(lst + 8, cnt + 1)
+            return cnt
+
+        def stub_tship_copy():
+            src, dst = w.reg("EAX"), w.reg("EDX")
+            w.vm.mem_write(dst, bytes(w.vm.mem_read(src, 0xA40)))
+            return 0
+
+        def stub_next_id():
+            val = next_id[0]; next_id[0] += 1
+            return val
+
+        def stub_cat3():
+            dest, s1, s2 = w.reg("EAX"), w.reg("EDX"), w.reg("ECX")
+            w.put(dest, alloc_wstr(read_wstr(s1) + read_wstr(s2)))
+            return 0
+
+        w.stubs[n["lv_selected"]] = stub_lv_sel
+        w.stubs[n["menu_create"]] = stub_menu_create
+        w.stubs[n["menu_caption"]] = lambda: events["menu_added"].append(read_wstr(w.reg("EDX"))) or 0
+        w.stubs[n["menu_add"]] = lambda: 0
+        w.stubs[n["menu_enabled"]] = lambda: events["enabled"].append(bool(w.reg("EDX") & 0xFF)) or 0
+        w.stubs[n["menu_visible"]] = lambda: events["visible"].append(bool(w.reg("EDX") & 0xFF)) or 0
+        w.stubs[n["get_nation"]] = lambda: nation
+        w.stubs[n["get_design"]] = lambda: orig_tship if w.reg("EDX") == 101 else 0
+        w.stubs[n["tship_create"]] = stub_tship_create
+        w.stubs[n["tlist_add"]] = stub_tlist_add
+        w.stubs[n["tship_copy"]] = stub_tship_copy
+        w.stubs[n["next_design_id"]] = stub_next_id
+        w.stubs[n["ustr_cat3"]] = stub_cat3
+        w.stubs[n["ustr_asg"]] = lambda: w.put(w.reg("EAX"), w.reg("EDX")) or 0
+        w.stubs[n["ustr_clr"]] = lambda: w.put(w.reg("EAX"), 0) or 0
+        w.stubs[n["refresh_ships"]] = lambda: events.__setitem__("refreshed", events["refreshed"] + 1) or 0
+
+        # 1. Eligibility checks via reclass_eligible (ALLOCATION + 0x1100)
+        for year, kwargs, expect in (
+                (1937, dict(), False),                    # pre-1938 rejected
+                (1945, dict(kind=4), False),              # CL rejected
+                (1945, dict(nation_idx=1), False),        # enemy DD rejected
+                (1945, dict(build_mo=6), False),          # under construction rejected
+                (1945, dict(status=9), False),            # sunk/scrapped rejected
+                (1945, dict(tons=1400), False),           # too small
+                (1945, dict(tons=13000), False),          # too large
+                (1945, dict(status=0), True),             # active 2400t DD eligible
+                (1945, dict(status=2), True)):            # mothballed 2400t DD eligible
+            w.put(STACK + 0x200, year)
+            init_cship(cship1, **kwargs)
+            res = call(w, ALLOCATION + 0x1100, EAX=form)
+            self.assertEqual(bool(res), expect, (year, kwargs))
+
+        # 2. Popup creates menu item once and sets Enabled/Visible (native PopupShipPopup also updates its own captions)
+        init_cship(cship1)
+        w.put(STACK + 0x200, 1945)
+        w.stubs[0x79D5FC] = lambda: 0  # helper inside native PopupShipPopup
+        call(w, 0x75E48C, EAX=form, EDX=popup)
+        call(w, 0x75E48C, EAX=form, EDX=popup)  # second popup must NOT duplicate menu item
+        self.assertEqual(events["menu_added"].count(ff.RECLASS_CAPTION), 1)
+        self.assertEqual((events["enabled"][0], events["visible"][0]), (True, True))
+
+        # 3. Click on sister DD #1 -> clones "Fletcher (FF)" (DesignID=201), rebinds cship1, keeps orig & cship3 intact
+        call(w, ALLOCATION + 0x1300, EAX=form, EDX=0)
+        self.assertEqual((events["clones"], events["refreshed"], w.get(designs_list + 8)), (1, 1, 2))
+        ff_tship = w.get(designs_items + 4)
+        self.assertEqual((w.get(ff_tship + 0x18), w.get(ff_tship + ff.TYPE) & 0xFF, read_wstr(w.get(ff_tship + 4))),
+                         (201, ff.FF, "Fletcher (FF)"))
+        self.assertEqual((w.get(cship1 + 0x14) & 0xFF, w.get(cship1 + 0x08)), (ff.FF, 201))
+        # Original DD class & untouched sister #3 stay untouched
+        self.assertEqual((w.get(orig_tship + ff.TYPE) & 0xFF, read_wstr(w.get(orig_tship + 4))), (ff.DD, "Fletcher"))
+        self.assertEqual((w.get(cship3 + 0x14) & 0xFF, w.get(cship3 + 0x08)), (ff.DD, 101))
+
+        # 4. Click on sister DD #2 -> reuses existing "Fletcher (FF)" (DesignID=201), NO duplicate clone!
+        selected_ship[0] = cship2
+        call(w, ALLOCATION + 0x1300, EAX=form, EDX=0)
+        self.assertEqual((events["clones"], events["refreshed"], w.get(designs_list + 8)), (1, 2, 2))
+        self.assertEqual((w.get(cship2 + 0x14) & 0xFF, w.get(cship2 + 0x08)), (ff.FF, 201))
 
 
 if __name__ == "__main__":

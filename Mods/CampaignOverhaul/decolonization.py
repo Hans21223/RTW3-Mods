@@ -146,14 +146,22 @@ def delphi_string(value):
 
 
 def release_processor(address, data_base, literals, info):
-    """EAX=campaign object; inspect each dated possession without random rolls, in the release year or a later
-    campaign start's first year (ECX = the later of the two)."""
+    """EAX=campaign object; inspect each dated possession without random rolls.
+    For native starts (CampaignStartYear < 1947), each release fires in max(year, start_year).
+    For modded later starts (CampaignStartYear >= 1947), whose maps already reflect 1 Jan <start_year>,
+    only releases strictly after CampaignStartYear (year > start_year) fire in their historical year.
+    Writes a campaign-log notice via [campaign+0x3208] TStringList.Add when non-null."""
     from campaign_security import Code
     c = Code(address)
     c.emit(bytes.fromhex("5356578bd8"))  # preserve nonvolatile registers; EBX = campaign
     for index, (year, possession, owners) in enumerate(RELEASES):
-        c.emit(b"\xb9"); c.u32(year); c.emit(b"\x8b\x83"); c.u32(START_YEAR)   # ECX = year, EAX = start year
+        c.emit(b"\xb9"); c.u32(year); c.emit(b"\x8b\x83"); c.u32(START_YEAR)   # ECX = year, EAX = start_year
+        c.emit(b"\x3d"); c.u32(1947); c.branch(b"\x0f\x8c", f"native_start_{index}")
+        c.emit(b"\x3b\xc1"); c.branch(b"\x0f\x8d", f"next_{index}")            # start>=1947 & start>=year -> skip
+        c.branch(b"\xe9", f"check_year_{index}")
+        c.mark(f"native_start_{index}")
         c.emit(bytes.fromhex("3bc17e028bc8"))                                  # cmp eax,ecx; jle; mov ecx,eax
+        c.mark(f"check_year_{index}")
         c.emit(b"\xa1"); c.u32(info["year_pointer"]); c.emit(bytes.fromhex("8b003bc1"))
         c.branch(b"\x0f\x85", f"next_{index}")
         c.emit(bytes.fromhex("8bc3ba")); c.u32(literals[(possession, None)])
@@ -170,6 +178,10 @@ def release_processor(address, data_base, literals, info):
         c.mark(f"release_{index}")
         c.emit(bytes.fromhex("8bc38bd631c96a00"))
         c.branch(b"\xe8", info["change_owner"])
+        log_ptr = literals.get((possession, "log"))
+        if log_ptr is not None:
+            c.emit(b"\x8b\x83"); c.u32(0x3208); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", f"next_{index}")
+            c.emit(b"\xba"); c.u32(log_ptr); c.emit(b"\x8b\x08\xff\x51\x3c")   # TurnLog.Add(notice)
         c.mark(f"next_{index}")
     c.emit(bytes.fromhex("5f5e5bc3"))
     return c.finish()
@@ -261,12 +273,12 @@ def attach(wait=30):
         info = discover(blob, text_base)
         layout = live.discover(blob, text_base)
         ai_runtime.require_title_screen(handle, layout)
-        allocation = rt.K.VirtualAllocEx(handle, None, 0x7000, 0x3000, 0x40)
+        allocation = rt.K.VirtualAllocEx(handle, None, 0x9000, 0x3000, 0x40)
         if not allocation:
             raise rt.win_error("Cannot allocate the historical decolonization rules")
         allocation = int(allocation)
         try:
-            literal_base = allocation + 0x4000
+            literal_base = allocation + 0x5000
             literal_cursor = literal_base
             literals = {}
             content = bytearray()
@@ -281,24 +293,25 @@ def attach(wait=30):
                 content.extend(delphi_string(value))
 
             for year, possession, owners in RELEASES:
-                for key, value in [( (possession, None), possession),
+                for key, value in [((possession, None), possession),
+                                   ((possession, "log"), f"{possession} has gained independence."),
                                    *[((possession, owner), owner) for owner in owners]]:
                     add_literal(key, value)
             for possession in PROTECTED_POSSESSIONS:
                 add_literal(("guard", possession), possession)
-            if literal_cursor + len(content) > allocation + 0x7000:
+            if literal_cursor + len(content) > allocation + 0x9000:
                 raise ValueError("Historical decolonization names exceed the reserved memory.")
             memory.write(handle, literal_cursor, bytes(content))
             processor_address = allocation + 0x400
             processor = release_processor(processor_address, literal_base, literals, info)
-            if len(processor) > 0x2000:
+            if len(processor) > 0x3000:
                 raise ValueError("Historical decolonization rules exceed their reserved code area.")
             thunk_address = allocation + 0x100
             thunk = turn_event_thunk(thunk_address, processor_address, info)
-            rebellion_guard_address = allocation + 0x2400
-            owner_guard_address = allocation + 0x2C00
-            rebellion_trampoline_address = allocation + 0x3600
-            owner_trampoline_address = allocation + 0x3620
+            rebellion_guard_address = allocation + 0x3400
+            owner_guard_address = allocation + 0x3C00
+            rebellion_trampoline_address = allocation + 0x4600
+            owner_trampoline_address = allocation + 0x4620
             rebellion_trampoline = entry_trampoline(
                 rebellion_trampoline_address, info["rebellion_original"],
                 info["rebellion"] + len(info["rebellion_original"]))
@@ -314,7 +327,7 @@ def attach(wait=30):
                 raise ValueError("Core-region rebellion guard exceeds its reserved code area.")
             if owner_guard_address + len(owner_guard) > rebellion_trampoline_address:
                 raise ValueError("Neutral-transfer guard exceeds its reserved code area.")
-            if literal_cursor + len(content) > allocation + 0x7000:
+            if literal_cursor + len(content) > allocation + 0x9000:
                 raise ValueError("Historical decolonization literals exceed their reserved area.")
             memory.write(handle, processor_address, processor)
             memory.write(handle, thunk_address, thunk)

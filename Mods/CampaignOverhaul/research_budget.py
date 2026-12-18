@@ -17,7 +17,7 @@ from campaign_security import Code
 from hull_rules import patch
 
 REPORT = Path(__file__).with_name("research_budget_report.json")
-DEFAULTS = dict(overflow_percent=50, max_turn_progress_percent=60)
+DEFAULTS = dict(overflow_percent=50, max_turn_progress_percent=40)
 BOUNDS = dict(overflow_percent=(0,100), max_turn_progress_percent=(20,100))
 # Points beyond this cannot raise any area past its ceiling; it also bounds the
 # native round-robin distribution loop, which runs once per few points.

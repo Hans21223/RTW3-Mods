@@ -598,5 +598,17 @@ class StrikeTests(unittest.TestCase):
         self.assertEqual(len(self.called("redraw")), 2)
 
 
+    def test_launch_applies_tiered_prestige_penalty_and_clamps_at_zero(self):
+        for warhead, start, expected in ((0, 20, 18), (1, 20, 16), (2, 20, 14), (2, 3, 0)):
+            self.setUp()
+            w = self.world
+            self.battle([(ENEMY_SIDE, 1000, 0, 0), (PLAYER_SIDE, 30000, 0, 0)], [])
+            c = self.controls()
+            self.mark(warhead=warhead); self.arm(1)
+            w.put(NATION+ns.NATION["prestige"], start)
+            self.call(self.at["launch"], EAX=FORM, EDX=c["launch"])
+            self.assertEqual(w.get(NATION+ns.NATION["prestige"]), expected, (warhead, start))
+
+
 if __name__ == "__main__":
     unittest.main()

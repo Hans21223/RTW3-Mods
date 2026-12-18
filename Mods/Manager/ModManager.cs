@@ -335,7 +335,7 @@ internal sealed class ManagerWindow : Form
         FlowLayoutPanel controls = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 50, Padding = new Padding(8) };
         Button close = new Button { Text = "Close", Width = 100, Height = 30, DialogResult = DialogResult.Cancel };
         Button guide = new Button { Text = "Framework guide", Width = 150, Height = 30 };
-        guide.Click += delegate { Process.Start(new ProcessStartInfo(Path.Combine(game, "Mods", "Manager", "FRAMEWORK.md")) { UseShellExecute = true }); };
+        guide.Click += delegate { using (Process p = Process.Start(new ProcessStartInfo(Path.Combine(game, "Mods", "Manager", "FRAMEWORK.md")) { UseShellExecute = true })) { } };
         controls.Controls.Add(close); controls.Controls.Add(guide);
         dialog.Controls.Add(report); dialog.Controls.Add(controls); dialog.CancelButton = close;
         dialog.ActiveControl = close;
@@ -695,11 +695,11 @@ internal sealed class ManagerWindow : Form
     private void OpenFolder(string folder)
     {
         Directory.CreateDirectory(folder);
-        Process.Start(new ProcessStartInfo(folder) { UseShellExecute = true });
+        using (Process p = Process.Start(new ProcessStartInfo(folder) { UseShellExecute = true })) { }
     }
 
     private void OpenGuide()
     {
-        Process.Start(new ProcessStartInfo(Path.Combine(game, "Mods", "Manager", "MODDING.md")) { UseShellExecute = true });
+        using (Process p = Process.Start(new ProcessStartInfo(Path.Combine(game, "Mods", "Manager", "MODDING.md")) { UseShellExecute = true })) { }
     }
 }

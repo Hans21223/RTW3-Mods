@@ -36,8 +36,8 @@ import weekly_runtime as rt
 from hull_rules import patch
 
 REPORT = Path(__file__).with_name("super_superfiring_report.json")
-ADAPTER_VERSION = 5
-ALLOC_SIZE = 0x2000
+ADAPTER_VERSION = 6
+ALLOC_SIZE = 0x3000
 BASE = 0x301000
 LETTERS = {"B": ("A", "Forward super-superfiring"), "X": ("Y", "Aft super-superfiring")}   # copy: (spacing from, name)
 NATIVE = dict(
@@ -80,10 +80,17 @@ SITES = (   # (name, site, context start, context bytes): the hooked instruction
     ("rebuild_diff_lo", 0x5E3D82, 0x5E3D78, "0fb757088b866c0e0000e8c55536008945f0"),   # rebuild diff-cal (<=6"/10")
     ("rebuild_same", 0x5E3F29, 0x5E3F1F, "0fb757088b866c0e0000e81e5436008945f0"),      # rebuild same-calibre
     ("rebuild_changed", 0x94939C, 0x949396, "0fb756088bc3e8abffffff85c0"),             # IsTurretChanged
+    ("list_mB1", 0x5BA147, 0x5BA142, "8b55f48bc6e884ecffff"),                          # missile dialog: B (branch 1)
+    ("list_mX1", 0x5BA22B, 0x5BA226, "8b55c48bc6e8a0ebffff"),                          # missile dialog: X (branch 1)
+    ("list_mB2", 0x5BA33A, 0x5BA335, "8b558c8bc6e891eaffff"),                          # missile dialog: B (branch 2)
+    ("list_mX2", 0x5BA61C, 0x5BA614, "8b9514ffffff8bc6e8afe7ffff"),                    # missile dialog: X (branch 2)
+    ("place_m", 0x5EEB98, 0x5EEB93, "e8840825008b45fc8b55e88950138b55ec895017"),       # bnAddMissileClick spot store
+    ("label_m", 0x5EE845, 0x5EE83E, "8d55ec0fb74308e88edd3200"),                       # RefreshMissileList pos name
 )
 REPLACED = dict(list_B=5, list_X=5, place=12, label=5, weight=5, crowd=5, topside_load=6, topside_cap=6, ai_adopt=5,
-                rebuild_diff_hi=5, rebuild_diff_lo=5, rebuild_same=5, rebuild_changed=5)
-JUMPS = ("place", "weight", "topside_load", "topside_cap")           # replaced by a jump; the rest are calls
+                rebuild_diff_hi=5, rebuild_diff_lo=5, rebuild_same=5, rebuild_changed=5,
+                list_mB1=5, list_mX1=5, list_mB2=5, list_mX2=5, place_m=15, label_m=5)
+JUMPS = ("place", "weight", "topside_load", "topside_cap", "place_m")  # replaced by a jump; the rest are calls
 
 # Designer / TShipDesign / TTurret field offsets
 DESIGN, NATION = 0xE6C, 0xC63                                        # TfmShipDesigner fields
@@ -91,6 +98,7 @@ TONS, CALIBRE, GUNS_DP, TURRETS, TORPS = 0x2C, 0x6D, 0x85, 0x9A, 0x9E
 SHIP_TYPE, WEIGHT_LEFT, DESIGN_YEAR, ORIG_TURRETS = 0x9D3, 0xB20, 0xB28, 0xB67
 ITEMS, POSITIONS = 0x2D8, 0x44C                                      # TdlgAddTurret.lbPosition
 GUNS, CODE, ANGLE, DISTANCE, WEIGHT = 4, 8, 0xA, 0xE, 0x17          # TTurret fields
+MOUNT_DISTANCE = 0x17                                                # TTorpedoMount.LocationDistance
 
 # Research IDs
 TECH_FIVE_CL = 0x263                                                 # 5+ centreline turrets
@@ -167,24 +175,40 @@ def literals(address):
     return pointers, bytes(data)
 
 
-def count_turrets(c, info, letter, stop_at=None):
-    """EDX := the design's main turrets with letter (before the turret in stop_at, when given). Uses EAX, ECX,
-    ESI, EDI."""
-    count, counted = "count_"+letter, "counted_"+letter
+def count_turrets(c, info, letter, stop_at=None, include_torps=False, stop_in_torps=False):
+    """EDX := the design's mounts with letter (before the object in stop_at, when given).
+    When include_torps=True, counts across both Turrets (+0x9A) and TorpedomountList (+0x9E) so a missile
+    launcher at B causes a gun turret (or second missile launcher) at B to stay BB instead of demoting to B.
+    Uses EAX, ECX, ESI, EDI."""
+    tag = f"{letter}_{int(bool(stop_at))}_{int(include_torps)}_{int(stop_in_torps)}"
     c.emit(b"\xa1"); c.u32(info["designer"]); c.emit(b"\x8b\x00\x8b\x80"); c.u32(DESIGN)
-    c.emit(b"\x8b\x80"); c.u32(TURRETS); c.emit(b"\x8b\x48\x08\x8b\x70\x04\x33\xd2\x33\xff")   # ECX count, ESI items
-    c.mark(count)
-    c.emit(b"\x3b\xf9"); c.branch(b"\x0f\x8d", counted); c.emit(b"\x8b\x04\xbe\x47")         # EAX = items[EDI++]
-    if stop_at:
-        c.emit(b"\x3b"+stop_at); c.branch(b"\x0f\x84", counted)
-    c.emit(b"\x66\x83\x78"+bytes([CODE, ord(letter)])); c.branch(b"\x0f\x85", count); c.emit(b"\x42")
-    c.branch(b"\xe9", count)
-    c.mark(counted)
+    c.emit(b"\x33\xd2")                                                # EDX = 0
+    if include_torps:
+        c.emit(b"\x50")                                                # push design
+    lists = ((TURRETS, stop_at if not stop_in_torps else None),
+             (TORPS, stop_at if stop_in_torps else None)) if include_torps else ((TURRETS, stop_at),)
+    for idx, (list_off, stop_reg) in enumerate(lists):
+        loop_lbl, next_lbl = f"cnt_{tag}_{idx}", f"cnt_end_{tag}_{idx}"
+        if include_torps:
+            c.emit(b"\x8b\x04\x24")                                    # mov eax, [esp] (design)
+        c.emit(b"\x8b\x80"); c.u32(list_off)
+        c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", next_lbl)
+        c.emit(b"\x8b\x48\x08\x8b\x70\x04\x33\xff")                    # ECX count, ESI items, EDI=0
+        c.mark(loop_lbl)
+        c.emit(b"\x3b\xf9"); c.branch(b"\x0f\x8d", next_lbl); c.emit(b"\x8b\x04\xbe\x47")
+        if stop_reg:
+            c.emit(b"\x3b" + stop_reg); c.branch(b"\x0f\x84", next_lbl)
+        c.emit(b"\x66\x83\x78" + bytes([CODE, ord(letter)])); c.branch(b"\x0f\x85", loop_lbl); c.emit(b"\x42")
+        c.branch(b"\xe9", loop_lbl)
+        c.mark(next_lbl)
+    if include_torps:
+        c.emit(b"\x58")                                                # pop design
 
 
 def list_thunk(address, info, letter, texts):
     """Replaces AddPositionItem(EAX dialog, EDX line) for letter: the native line, then BB/BBB (XX/XXX) when
-    the nation has 5+ centreline turrets (0x263) and IsGunPosOKForShip permits letter."""
+    the nation has 5+ centreline turrets (0x263) and IsGunPosOKForShip permits letter.
+    Counts both gun turrets and missile/torpedo mounts so a missile at B enables offering BB."""
     from campaign_security import Code
     c = Code(address)
     c.emit(b"\x50"); c.branch(b"\xe8", info["add_item"]); c.emit(b"\x58\x60\x8b\xd8")   # EBX dialog
@@ -197,7 +221,7 @@ def list_thunk(address, info, letter, texts):
     # Gate 2: IsGunPosOKForShip(designer, ord(letter))
     c.emit(b"\x8b\xc6\xba"); c.u32(ord(letter)); c.branch(b"\xe8", info["pos_ok"])
     c.emit(b"\x84\xc0"); c.branch(b"\x0f\x84", "done")
-    count_turrets(c, info, letter)
+    count_turrets(c, info, letter, include_torps=True)
     for count in (2, 3):
         c.emit(b"\x83\xfa"+bytes([count-1])); c.branch(b"\x0f\x85", f"not{count}")
         c.emit(b"\xba"); c.u32(texts[("line", letter, count)]); c.branch(b"\xe9", "add")
@@ -244,7 +268,7 @@ def label_thunk(address, info, texts):
     c.branch(b"\xe9", "done")
     for letter in LETTERS:
         c.mark("rank_"+letter)
-        count_turrets(c, info, letter, stop_at=b"\xc3")               # cmp eax, ebx: the turrets before this one
+        count_turrets(c, info, letter, stop_at=b"\xc3", include_torps=True, stop_in_torps=False)
         c.emit(b"\x83\xfa\x01"); c.branch(b"\x0f\x8c", "done")
         c.emit(b"\xb8"); c.u32(texts[("label", letter, 2)]); c.branch(b"\x0f\x84", "second_"+letter)
         c.emit(b"\xb8"); c.u32(texts[("label", letter, 3)])
@@ -661,6 +685,53 @@ def orig_turret_thunk(address, info, turret_reg):
     return c.finish()
 
 
+def missile_place_thunk(address, info, back):
+    """bnAddMissileClick (0x5EEB98: ESI designer, [EBP-4] new mount, [EBP-10h] its line, [EBP-18h] default spot):
+    stores angle (+0x13) and distance (+0x17), then a BB/BBB/XX/XXX line moves distance 1 or 2 spacings midships."""
+    from campaign_security import Code
+    c = Code(address)
+    c.emit(bytes.fromhex("8b45fc8b55e88950138b55ec89501760"))         # replaced 15B stores; pushad
+    c.emit(b"\x8b\x5d\xfc\x85\xdb"); c.branch(b"\x0f\x84", "done")    # EBX = mount
+    c.emit(b"\x8b\x45\xf0\x85\xc0"); c.branch(b"\x0f\x84", "done")
+    c.emit(b"\x0f\xb7\x08\x66\x3b\x48\x02"); c.branch(b"\x0f\x85", "done")
+    c.emit(b"\xbf\x01\x00\x00\x00\x66\x3b\x48\x04"); c.branch(b"\x0f\x85", "steps"); c.emit(b"\x47")
+    c.mark("steps")
+    for letter, (spacing, _) in LETTERS.items():
+        c.emit(b"\xba"); c.u32(ord(spacing)); c.emit(b"\x83\xf9"+bytes([ord(letter)])); c.branch(b"\x0f\x84", "spot")
+    c.branch(b"\xe9", "done")
+    c.mark("spot")
+    c.emit(b"\x83\xec\x08\x8b\xc4\x6a\x01\x50\xb9\x02\x00\x00\x00\x8b\x86"); c.u32(DESIGN)
+    c.branch(b"\xe8", info["location"])
+    c.emit(b"\x8b\x44\x24\x04\x83\xc4\x08\x8b\x4b"+bytes([MOUNT_DISTANCE]))
+    c.emit(b"\x2b\xc1\x0f\xaf\xc7\x2b\xc8\x83\xf9\x01"); c.branch(b"\x0f\x8d", "keep")
+    c.emit(b"\xb9\x01\x00\x00\x00")
+    c.mark("keep"); c.emit(b"\x89\x4b"+bytes([MOUNT_DISTANCE]))
+    c.mark("done"); c.emit(b"\x61"); c.branch(b"\xe9", back)
+    return c.finish()
+
+
+def missile_label_thunk(address, info, texts):
+    """Replaces RefreshMissileList's name call (0x5EE845: EBX mount, [EBP-14h] name var, letter text at [ESP+8]):
+    labels a missile launcher at B/X as BB/BBB (XX/XXX) when preceded by gun turrets or earlier mounts at B/X."""
+    from campaign_security import Code
+    c = Code(address)
+    c.branch(b"\xe8", info["name"]); c.emit(b"\x60\x0f\xb7\x4b"+bytes([CODE]))
+    for letter in LETTERS:
+        c.emit(b"\x83\xf9"+bytes([ord(letter)])); c.branch(b"\x0f\x84", "rank_"+letter)
+    c.branch(b"\xe9", "done")
+    for letter in LETTERS:
+        c.mark("rank_"+letter)
+        count_turrets(c, info, letter, stop_at=b"\xc3", include_torps=True, stop_in_torps=True)
+        c.emit(b"\x83\xfa\x01"); c.branch(b"\x0f\x8c", "done")
+        c.emit(b"\xb8"); c.u32(texts[("label", letter, 2)]); c.branch(b"\x0f\x84", "second_"+letter)
+        c.emit(b"\xb8"); c.u32(texts[("label", letter, 3)])
+        c.mark("second_"+letter); c.emit(b"\x89\x44\x24\x28\xba"); c.u32(texts[("name", letter)])
+        c.branch(b"\xe9", "named")
+    c.mark("named"); c.emit(b"\x8d\x45\xec"); c.branch(b"\xe8", info["assign"])
+    c.mark("done"); c.emit(b"\x61\xc3")
+    return c.finish()
+
+
 def build(allocation, info):
     texts, data = literals(allocation)
     sites = info["sites"]
@@ -676,6 +747,8 @@ def build(allocation, info):
         ai_adopt=allocation+0x1300,
         rebuild_edi=allocation+0x1E00,
         rebuild_esi=allocation+0x1F00,
+        place_m=allocation+0x2000,
+        label_m=allocation+0x2100,
     )
     code = dict(
         list_B=list_thunk(at["list_B"], info, "B", texts),
@@ -689,11 +762,13 @@ def build(allocation, info):
         ai_adopt=ai_adopt_thunk(at["ai_adopt"], info, at["crowd"]),
         rebuild_edi=orig_turret_thunk(at["rebuild_edi"], info, "edi"),
         rebuild_esi=orig_turret_thunk(at["rebuild_esi"], info, "esi"),
+        place_m=missile_place_thunk(at["place_m"], info, sites["place_m"]+REPLACED["place_m"]),
+        label_m=missile_label_thunk(at["label_m"], info, texts),
     )
     room = dict(
         list_B=0x180, list_X=0x180, place=0x100, label=0x200, weight=0x200,
         crowd=0x100, topside_load=0x300, topside_cap=0x200, ai_adopt=0xB00,
-        rebuild_edi=0x100, rebuild_esi=0x100,
+        rebuild_edi=0x100, rebuild_esi=0x100, place_m=0x100, label_m=0x200,
     )
     if len(data) > 0x500 or any(len(code[k]) > room[k] for k in code):
         raise ValueError("Super-superfiring code exceeds its reservation.")
@@ -704,6 +779,10 @@ def build(allocation, info):
         "rebuild_diff_lo": at["rebuild_edi"],
         "rebuild_same": at["rebuild_edi"],
         "rebuild_changed": at["rebuild_esi"],
+        "list_mB1": at["list_B"],
+        "list_mB2": at["list_B"],
+        "list_mX1": at["list_X"],
+        "list_mX2": at["list_X"],
     }
     plans = []
     for name, site, _, _ in SITES:

@@ -187,9 +187,10 @@ def sample(process, thread):
 def capture(pid, thread_id, samples=SAMPLES, interval=INTERVAL):
     """The report's text: SAMPLES looks at the thread, INTERVAL seconds apart."""
     api()
-    process = rt.K.OpenProcess(0x410, False, pid)           # PROCESS_QUERY_INFORMATION | PROCESS_VM_READ
-    thread = rt.K.OpenThread(0x4A, False, thread_id)        # SUSPEND_RESUME | GET_CONTEXT | QUERY_INFORMATION
+    process = thread = None
     try:
+        process = rt.K.OpenProcess(0x410, False, pid)           # PROCESS_QUERY_INFORMATION | PROCESS_VM_READ
+        thread = rt.K.OpenThread(0x4A, False, thread_id)        # SUSPEND_RESUME | GET_CONTEXT | QUERY_INFORMATION
         if not process or not thread:
             raise rt.win_error("Cannot open the game")
         known = places(process, pid)

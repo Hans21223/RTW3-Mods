@@ -37,7 +37,12 @@ OFF_PANEL1 = 0x440
 OFF_RADIO1 = 0x444
 OFF_RADIO2 = 0x448
 OFF_RADIO3 = 0x44C
+OFF_BUTTON2 = 0x454
 OFF_BUTTON3 = 0x458
+BASE = 0x301000
+SET_TOP_VA = 0x450F24
+SET_HEIGHT_VA = 0x450F90
+SET_SHOW_HINT_VA = 0x451DCC
 
 # Offsets on TControl / TCustomLabel (verified via Delphi RTTI)
 OFF_LEFT = 0x50
@@ -178,6 +183,7 @@ def discover(blob, base):
     ustr_cat = build_hint + 0x5B + 5 + struct.unpack_from("<i", blob, bh_off + 0x5C)[0]
 
     layout = live.discover(blob, base)
+    delta = base - BASE
     return {
         "main_slot": layout["main_slot"],
         "player_field": layout["player_field"],
@@ -192,6 +198,9 @@ def discover(blob, base):
         "ustr_asg": ustr_asg,
         "ustr_cat": ustr_cat,
         "set_width": set_width,
+        "set_top": SET_TOP_VA + delta,
+        "set_height": SET_HEIGHT_VA + delta,
+        "set_show_hint": SET_SHOW_HINT_VA + delta,
         "set_text": set_text,
     }
 
@@ -455,8 +464,11 @@ def build_code(code_base, state_addr, str_ptrs, info):
     c.mark("oe_clear")
     c.emit(b"\x33\xd2")  # edx = NULL ("")
     c.mark("oe_set")
-    c.emit(b"\x8b\xc6")  # mov eax, readout_label
+    c.emit(b"\x52\x8b\xc6")  # push text_ptr; mov eax, readout_label
     c.branch(b"\xe8", info["set_text"])
+    # Mirror readout text into readout_label.FHint so hovering the label shows full tooltip if ever huge
+    c.emit(b"\x5a\x8d\x86"); c.u32(OFF_HINT)
+    c.branch(b"\xe8", info["ustr_asg"])
     c.mark("oe_done")
     c.emit(b"\x5e\x5b\xc3")
 
@@ -491,24 +503,54 @@ def build_code(code_base, state_addr, str_ptrs, info):
     c.emit(b"\x8b\xc6\x8b\xd3\x8b\x08\xff\x91"); c.u32(VMT_SET_PARENT)
     # SetAutoSize(False)
     c.emit(b"\x8b\xc6\x33\xd2\x8b\x08\xff\x91"); c.u32(VMT_SET_AUTO_SIZE)
-    # WordWrap := True
+    # WordWrap := True, ShowHint := True
     c.emit(b"\xc6\x86"); c.u32(OFF_WORD_WRAP); c.emit(b"\x01")
+    if "set_show_hint" in info:
+        c.emit(b"\x8b\xc6\xb2\x01"); c.branch(b"\xe8", info["set_show_hint"])
+    # Record initial (unexpanded) Button1.Top and expansion delta at [state+8] (0) and [state+12] (0)
+    c.emit(b"\xc7\x05"); c.u32(state_addr + 8); c.u32(0)
 
-    # 3. Position readout bar between Button3 ("View all relations") and Button1 ("OK")
+    # 3. Position readout bar full-width ABOVE the bottom button row (below Panel1, height = 2 * Button1.Height),
+    # growing form.Height and shifting Button1/Button2/Button3 down once per form instance so long 4-6 line
+    # wrapped readouts never clip off the bottom edge at any DPI (100%-200%).
     c.mark("fs_position_label")
-    c.emit(b"\x8b\xbb"); c.u32(OFF_BUTTON3)  # edi = Button3
-    c.emit(b"\x8b\x57" + bytes([OFF_LEFT]))  # edx = Button3.Left
-    c.emit(b"\x03\x57" + bytes([OFF_WIDTH]))  # edx += Button3.Width
-    c.emit(b"\x83\xc2\x0c")  # edx += 12 -> Left
     c.emit(b"\x8b\xbb"); c.u32(OFF_BUTTON1)  # edi = Button1
-    c.emit(b"\x8b\x47" + bytes([OFF_LEFT]))  # eax = Button1.Left
-    c.emit(b"\x2b\xc2\x83\xe8\x08")  # eax = Button1.Left - Left - 8 -> Width
+    c.emit(b"\x8b\x47" + bytes([OFF_HEIGHT]))  # eax = Button1.Height (41px @ 96 DPI, 82px @ 200%)
+    c.emit(b"\x85\xc0"); c.branch(b"\x0f\x8f", "fs_bh_ok")
+    c.emit(b"\xb8\x29\x00\x00\x00")
+    c.mark("fs_bh_ok")
+    c.emit(b"\x03\xc0")  # eax = band_h = 2 * Button1.Height (~82px @ 96 DPI = ~5 lines, ~164px @ 200%)
+    c.emit(b"\x50")  # [esp] = band_h
+    c.emit(b"\x8b\xbb"); c.u32(OFF_PANEL1)  # edi = Panel1
+    c.emit(b"\x8b\x57" + bytes([OFF_TOP]))  # edx = Panel1.Top
+    c.emit(b"\x03\x57" + bytes([OFF_HEIGHT]))  # edx += Panel1.Height
+    c.emit(b"\x8b\x0c\x24\xc1\xe9\x04\x03\xd1")  # gap = band_h // 16 (~5px @ 96 DPI); edx = label_top
+    c.emit(b"\x52")  # [esp+0] = label_top, [esp+4] = band_h
+    c.emit(b"\x03\x54\x24\x04\x03\xd1")  # edx = needed_btn1_top = label_top + band_h + gap
+    # Shift form + Button1/Button2/Button3 down if Button1.Top < needed_btn1_top
+    c.emit(b"\x8b\xbb"); c.u32(OFF_BUTTON1)
+    c.emit(b"\x2b\x57" + bytes([OFF_TOP]))  # edx = extra = needed_btn1_top - Button1.Top
+    c.emit(b"\x85\xd2"); c.branch(b"\x0f\x8e", "fs_no_grow")
+    c.emit(b"\x52")  # push extra
+    c.emit(b"\x03\x53" + bytes([OFF_HEIGHT]) + b"\x8b\xc3"); c.branch(b"\xe8", info["set_height"])
+    for boff in (OFF_BUTTON1, OFF_BUTTON2, OFF_BUTTON3):
+        c.emit(b"\x8b\x83"); c.u32(boff)
+        c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", f"fs_bskip_{boff:x}")
+        c.emit(b"\x8b\x50" + bytes([OFF_TOP]) + b"\x03\x14\x24"); c.branch(b"\xe8", info["set_top"])
+        c.mark(f"fs_bskip_{boff:x}")
+    c.emit(b"\x5a")  # pop extra
+    c.mark("fs_no_grow")
+    # SetBounds(label, Left=Panel1.Left, Top=label_top, Width=max(80, Panel1.Width), Height=band_h)
+    c.emit(b"\x59\x58")  # ecx = label_top, eax = band_h
+    c.emit(b"\x50")  # push band_h (Height) -> wait: SetBounds expects [esp+4]=Width, [esp]=Height!
+    c.emit(b"\x8b\xbb"); c.u32(OFF_PANEL1)
+    c.emit(b"\x8b\x47" + bytes([OFF_WIDTH]))  # eax = Panel1.Width
     c.emit(b"\x83\xf8\x50"); c.branch(b"\x0f\x8d", "fs_width_ok")
-    c.emit(b"\xb8\x50\x00\x00\x00")  # clamp Width >= 80
+    c.emit(b"\xb8\x50\x00\x00\x00")
     c.mark("fs_width_ok")
-    c.emit(b"\x50")  # push Width
-    c.emit(b"\xff\x77" + bytes([OFF_HEIGHT]))  # push Button1.Height
-    c.emit(b"\x8b\x4f" + bytes([OFF_TOP]))  # ecx = Button1.Top
+    c.emit(b"\x5a")  # edx = band_h (popped)
+    c.emit(b"\x50\x52")  # push Width ([esp+4]), push Height ([esp])
+    c.emit(b"\x8b\x57" + bytes([OFF_LEFT]))  # edx = Panel1.Left
     c.emit(b"\x8b\xc6")  # eax = label
     c.emit(b"\x8b\x38\xff\x97"); c.u32(VMT_SET_BOUNDS)  # call [vmt + 0xe0] (SetBounds)
 
@@ -542,8 +584,10 @@ def build_code(code_base, state_addr, str_ptrs, info):
     c.mark("fs_clear_initial")
     c.emit(b"\x33\xd2")
     c.mark("fs_set_initial")
-    c.emit(b"\x8b\xc6")
+    c.emit(b"\x52\x8b\xc6")
     c.branch(b"\xe8", info["set_text"])
+    c.emit(b"\x5a\x8d\x86"); c.u32(OFF_HINT)
+    c.branch(b"\xe8", info["ustr_asg"])
 
     c.emit(b"\x5f\x5e\x5b\xc3")
 

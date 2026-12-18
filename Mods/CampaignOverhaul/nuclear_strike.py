@@ -29,14 +29,15 @@ import modern_extension as extension
 
 BASE = 0x301000
 FULL_YARDS, RING_YARDS, BLAST_CALIBRE, NUCLEAR_CALIBRE = 2000, 5000, 12, tree.NUCLEAR_SHELLS[2]
-PRICE = doctrine_rules.MISSILE_COST
+PRICE = doctrine_rules.MISSILE_COST * 2
 # The warheads the console offers (a click on WARHEAD cycles them): its name on the console, price, the radius in which
 # every ship sinks (the nuclear hit, then no buoyancy and a sinking timer of one: the game's own debug Sink), the radius
 # of the nuclear hit, warheads (a MIRV's others go to enemy ships the player has contact on within MIRV_YARDS of the
 # mark, outside the earlier warheads' kill radius), the first year. Air formations inside the hit radius are lost.
 WARHEADS = (("A-BOMB", PRICE, FULL_YARDS, RING_YARDS, 1, 0),
-            ("H-BOMB", 4000, 6000, 15000, 1, 0),
-            ("MIRV", 6000, FULL_YARDS, RING_YARDS, 4, 1970))
+            ("H-BOMB", 8000, 6000, 15000, 1, 0),
+            ("MIRV", 12000, FULL_YARDS, RING_YARDS, 4, 1970))
+PRESTIGE_PENALTY = (2, 4, 6)               # prestige lost on launch by warhead tier (A-BOMB, H-BOMB, MIRV)
 MIRV_YARDS = 40000
 SINK = dict(buoyancy=0xB0A, timer=0xB35)   # Tship: remaining buoyancy; minutes until it goes down (CheckSunk)
 SIGHTED = dict(visual=0xD55, radar=0xD59)   # Tship: how the other side sees it (the missile target checks read them)
@@ -77,7 +78,7 @@ AIR = dict(count=0x18, destroyed=0x8D, position=0x2C)
 # TSubmarine, as its SaveMe (0x82EC0C) writes it: RemainingBuildTime +15h, Sunk +1Ah. Until 2026-11-22 "gone" read
 # +20h, InPlay, which is 1 for every boat in the campaign: no SSBN ever counted and NUKE stayed greyed out.
 SUB = dict(name=4, sunk=0x1A, months=0x15)
-NATION = dict(subs=0x111, funds=doctrine_rules.FUNDS)
+NATION = dict(subs=0x111, funds=doctrine_rules.FUNDS, prestige=0x198)
 LAND, CIRCLE, CROSS, YARDS, DESTROYED, AA_LOSS = 12, 5, 0xFFFD, 12, 12, 1
 KINDS = dict(nuke="speed", console="panel", backdrop="image", gauge_target="shape", gauge_arm="shape", ssbns="label",
              target="label", status="label", info="label", key1="image", key2="image", launch="image", tgt="shape",
@@ -118,13 +119,12 @@ TEXT = dict(nuke="NUKE", none="NONE", marked="MARKED", safe="SAFE", armed="ARMED
             radar_on="RADAR ON", emcon="EMCON",
             emcon_hint="Radars on or off. EMCON: enemy ESM can't hear you, but no radar.",
             sonar_passive="PASSIVE", sonar_active="ACTIVE",
-            sonar_hint="Sonar. ACTIVE: torpedoes seen farther, but submarines hear you.",
+            sonar_hint="Sonar. ACTIVE: +50% torpedo range, 2x sub hearing.",
             **{f"name{i}": f"{name} {price:,}" if count == 1 else f"{name} x{count} {price:,}"
                for i, (name, price, kill, ring, count, year) in enumerate(WARHEADS)},
-            **{f"about{i}": (f"{name}: sinks every ship within {kill:,} yards, the nuclear hit to {ring:,}. {price:,}."
+            **{f"about{i}": (f"{name}: sinks <{kill:,} yd, nuclear <{ring:,}. {price:,}, -{PRESTIGE_PENALTY[i]} prestige."
                              if count == 1 else
-                             f"{name}: {count} warheads on enemy ships in contact within {MIRV_YARDS:,} yards of the mark"
-                             f" (from {year}). {price:,}.")
+                             f"{name}: {count} warheads within {MIRV_YARDS:,} yd ({year}+). {price:,}, -{PRESTIGE_PENALTY[i]} prestige.")
                for i, (name, price, kill, ring, count, year) in enumerate(WARHEADS)},
             **{f"log{i}": (f"2Nuclear strike: an {name} detonates over the marked area" if count == 1 else
                            f"2Nuclear strike: MIRV warheads detonate over the mark and nearby enemies")
@@ -491,6 +491,8 @@ def build(page, data, info, doctrine, ext, strike, is_kind, console_page, text_p
     c.u32(d["warheads"]); c.emit(b"\x39\xbe"); c.u32(NATION["funds"]); c.branch(b"\x0f\x8d", "pay")   # EDI its price
     message(c, "funds"); c.branch(b"\xe9", "out")
     c.mark("pay"); c.emit(b"\x29\xbe"); c.u32(NATION["funds"])
+    c.emit(b"\x0f\xb6\x05"); c.u32(d["kind"]); c.emit(b"\x40\x01\xc0\x29\x86"); c.u32(NATION["prestige"])   # -(kind+1)*2 prestige
+    c.emit(b"\x83\xbe"); c.u32(NATION["prestige"]); c.emit(b"\x00\x7d\x0a\xc7\x86"); c.u32(NATION["prestige"]); c.u32(0)
     c.emit(b"\x6a"+bytes([doctrine_rules.MISSILE])+b"\x8b\xd6"); call(c, doctrine["first"]); c.emit(b"\x83\xc4\x04")
     c.emit(b"\xc7\x05"); c.u32(doctrine["used"]); c.u32(1)
     call(c, at["mark"]); call(c, at["aim"]); flag(c, "caught", 0); c.emit(b"\x33\xff")     # each warhead's blast

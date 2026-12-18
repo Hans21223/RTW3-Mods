@@ -117,14 +117,17 @@ def process_candidates():
         entry.dwSize = c.sizeof(entry)
         more = K.Process32FirstW(snapshot, c.byref(entry))
         while more:
-            if entry.szExeFile.lower() == "rtw3.exe":
+            if entry.szExeFile.lower() == "rtw3.exe" and entry.cntThreads > 0:
                 handle = K.OpenProcess(0x1000, False, entry.th32ProcessID)
                 if handle:
                     try:
-                        name = c.create_unicode_buffer(32768)
-                        length = w.DWORD(len(name))
-                        if K.QueryFullProcessImageNameW(handle, 0, name, c.byref(length)):
-                            found.append((entry.th32ProcessID, Path(name.value)))
+                        exit_code = w.DWORD()
+                        still_active = not K.GetExitCodeProcess(handle, c.byref(exit_code)) or exit_code.value == 259
+                        if still_active:
+                            name = c.create_unicode_buffer(32768)
+                            length = w.DWORD(len(name))
+                            if K.QueryFullProcessImageNameW(handle, 0, name, c.byref(length)):
+                                found.append((entry.th32ProcessID, Path(name.value)))
                     finally:
                         K.CloseHandle(handle)
             more = K.Process32NextW(snapshot, c.byref(entry))

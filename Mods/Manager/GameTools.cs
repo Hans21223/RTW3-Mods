@@ -65,6 +65,8 @@ internal sealed class GameToolsHost : Form
     {
         try { using (Process process = Process.GetProcessById(gamePid)) if (process.HasExited) { Close(); return; } }
         catch (ArgumentException) { Close(); return; }
+        catch (InvalidOperationException) { Close(); return; }
+        catch (System.ComponentModel.Win32Exception) { Close(); return; }
         uint foregroundPid; GetWindowThreadProcessId(GetForegroundWindow(), out foregroundPid);
         bool active = foregroundPid == (uint)gamePid || (menu != null && menu.Visible && menu.ContainsFocus);
         if (active && !Visible) Show();

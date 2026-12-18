@@ -258,6 +258,26 @@ class PossessionDataTests(unittest.TestCase):
         self.assertEqual((ym1920[by_name["Northern Russia"]+"Owner"], ym1920[by_name["Northern Russia"]+"Value"]), ("Soviet Union", "200"))
         self.assertEqual((ym1920[by_name["The Netherlands"]+"Owner"], ym1920[by_name["The Netherlands"]+"Value"]), ("Neutral", "8"))
 
+    def test_all_nine_semi_homes_have_valid_in_water_waypoints(self):
+        if not (DATA/"WorldRTW.LYR").is_file(): self.skipTest("LYR map files not present")
+        import sys
+        sys.path.insert(0, str(HERE.parent/"CampaignOverhaul"))
+        import campaign_qol as qol
+        world = parse_lyr(DATA/"WorldRTW.LYR")
+        nogo = parse_lyr(DATA/"NoGo.LYR")
+        v = self.values
+        key = {n: k[:-4] for k, n in v.items() if re.fullmatch(r"MapArea\d+Possession\d+Name", k)}
+        for name in qol.SEMI_HOMES:
+            px = key[name]
+            x_slots = [wm for wm in range(10) if v.get(f"{px}WM{wm}Title") == "X"]
+            self.assertTrue(x_slots, f"{name} has no X invasion slot")
+            for wm in x_slots:
+                wpt = v[f"{px}WM{wm}WaypointLL"]
+                self.assertNotEqual(wpt, ZERO, (name, wm))
+                lon, lat = degrees(wpt)
+                self.assertFalse(in_rings(lon, lat, world), (name, wm, "LAND", wpt))
+                self.assertFalse(in_rings(lon, lat, nogo), (name, wm, "NOGO", wpt))
+
 
 if __name__ == "__main__":
     unittest.main()

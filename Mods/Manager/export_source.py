@@ -13,7 +13,7 @@ import sys
 MODS = Path(__file__).resolve().parents[1]
 PATTERNS = ("CampaignOverhaul/*.py", "CampaignOverhaul/README.md", "CampaignOverhaul/events.json",
             "CampaignOverhaul/event_outcomes.json", "CampaignOverhaul/frigate_type_sites.json",
-            "CampaignOverhaul/historical_hulls.json",
+            "CampaignOverhaul/historical_hulls.json", "CampaignOverhaul/nuke_console/*.bmp",
             "Manager/*.py", "Manager/*.md", "Manager/*.cs", "Manager/*.ps1",
             "ModManager/modman.pyw", "ModManager/updates.py", "ModManager/hang_report.py", "ModManager/README.txt",
             "ModManager/LICENSE",
@@ -50,11 +50,22 @@ def secrets():
 def files():
     """{repository path: file}."""
     found = {p for pattern in PATTERNS for p in MODS.glob(pattern) if p.is_file()}
+    manifests = {}
     for manifest in (MODS/"Library").glob("*/mod.json"):
-        items = json.loads(manifest.read_text(encoding="utf-8-sig")).get("files", [])
-        # Skip locally imported third-party binary/DLL-loader packages (e.g. RTW3Loader DLLs).
-        if any(re.search(r"\.(exe|dll|bin)$", item["source"].lower()) for item in items):
+        data = json.loads(manifest.read_text(encoding="utf-8-sig"))
+        items = data.get("files", [])
+        # Skip locally imported third-party binary/DLL-loader packages (e.g. RTW3Loader DLLs) and their expansions.
+        if data.get("dll_loader") or any(re.search(r"\.(exe|dll|bin)$", item["source"].lower()) for item in items):
             continue
+        manifests[data.get("id", manifest.parent.name)] = (manifest, data, items)
+    changed = True
+    while changed:
+        changed = False
+        for ident in list(manifests):
+            if any(req not in manifests for req in manifests[ident][1].get("requires", [])):
+                del manifests[ident]
+                changed = True
+    for manifest, _data, items in manifests.values():
         found.add(manifest)
         found.update(manifest.parent/item["source"] for item in items)
     exported = {"Mods/" + p.relative_to(MODS).as_posix(): p for p in found}

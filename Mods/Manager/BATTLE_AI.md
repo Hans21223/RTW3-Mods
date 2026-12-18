@@ -331,3 +331,12 @@ takes the DISENGAGE stance at every stance decision, as the native choosers do
 for ships low on gun ammunition. Gun-armed ships and divisions under manual
 control are unchanged. The check is the first thing in the stance commitment
 hook; test: `test_an_ai_missile_ship_with_empty_launchers_disengages`.
+
+## Version 0.8 (December 2026): newest-first `Reports` early-exit
+
+The contact-memory scanner in `Mods/CampaignOverhaul/battle_ai.py` iterates
+battle `Reports` newest-first with an early exit once report timestamps fall
+outside the configured memory window, cutting per-tick scan overhead in long
+battles without changing contact-selection semantics. (Carrier radar CAP
+scramble and undersea fixes live in `modern_carrier.py` and `undersea.py` under
+`timeline-2030`; see [MODERN_TECH_TREE.md](MODERN_TECH_TREE.md).)

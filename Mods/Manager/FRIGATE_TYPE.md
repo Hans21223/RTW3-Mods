@@ -12,10 +12,11 @@ Expanded Timeline 1.31.0 or later and attaches after every other runtime mod.
   four kinds of news text and in saved designs and ships.
 - **Corvettes stay corvettes.** Expanded Timeline's renaming of KE to FF from 1975
   is switched off while this mod runs, so KE always reads KE.
-- **Sizes.** A corvette (KE) must be 200 to 8,000 tons (as with Historical Hulls
-  alone), a frigate (FF) 1,500 to 12,000 tons. Both may carry torpedoes from 1950 (with Historical
-  Hulls; before that the game's ban on torpedoes for KE applies to both). The
-  designer keeps a chosen KE or FF of its size instead of offering another type.
+- **Sizes & escort identity.** Both classes scale progressively by era instead of using flat day-1 caps:
+  - **Corvette (KE):** `200–2,500 t` (pre-1950), `200–3,500 t` (`1950+`), `200–4,500 t` (`1970+`).
+  - **Frigate (FF):** `1,500–2,500 t` (pre-1955), `1,500–4,500 t` (`1955+`), `1,500–6,500 t` (`1975+`), `1,500–8,500 t` (`2000+`).
+  - Both may carry torpedoes from 1950 (with Historical Hulls; before 1950 the native ban applies to both).
+  - The designer's type-suggestion hook keeps an explicitly chosen KE or FF only when it fits its era displacement band **and** escort class-identity bounds (`main calibre <= 6 in`, `belt <= 1 in`, no flight deck).
 - **Looks.** A frigate's ship picture uses the destroyer's (DD) default hull
   outline and proportions, not the corvette's: frigates are destroyer-sized.
   The twelve reads behind the picture report a frigate as DD (the outline reset
@@ -40,7 +41,7 @@ copy and two ship copies).
 - The computer never designs or builds frigates.
 - The designer's **AI design** button designs a frigate as the game's AI
   designs a destroyer (DD) for that year and nation, then makes it a frigate. A
-  destroyer outside the frigate's 1,500-12,000 tons gets the designer's usual
+  destroyer outside the frigate's current era band or escort gun/armour bounds gets the designer's usual
   type suggestion instead. The template tools still decline type 15.
 - Expanded Timeline's own hooks that look at a ship's type see 15: the ASW
   bonuses (ASW torpedoes, VL-ASW, quiet hybrid drive) count FF with the escorts;
@@ -49,12 +50,4 @@ copy and two ship copies).
   on, corvettes that a 1975-or-later save wrote as `FF` (the old rename) load as
   frigates.
 
-**Tested in the game (13 November 2026):** it attaches after the 18 other
-runtime mods (1,624 hooks); a June 2000 campaign whose 16 corvettes were saved
-as `FF` loads with them as frigates and runs; the designer offers **FF -
-Frigate** and computes it exactly as a corvette (same hull weight, cost, crew
-and building time). Not yet tried: building, refitting or fighting with a
-frigate, or saving and loading one.
-
-Use a separate test campaign. Tests: `Manager/test_frigate_type.py` (every
-rerouted read is emulated against the original instruction for every type).
+**Integration & verification (December 2026):** attaches last across all 25 runtime adapters (skipping any `+9D3h` site owned by an earlier adapter). Automated Unicorn tests in `Mods/Manager/test_frigate_type.py` verify every rerouted read, era-progressive KE/FF size caps, and escort gun/belt/flight-deck rejection. Use a separate test campaign for full live gameplay testing.

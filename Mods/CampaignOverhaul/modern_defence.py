@@ -38,6 +38,9 @@ import struct
 BASE = 0x301000
 ASBM = 0x180                           # offset of asbm in the flight page (modern_railgun calls it)
 FREE = {6: 60, 7: 85}
+DECOY_CAP = 65                         # combined ECM + EW suites + drones cap (keeps coordinated SSM salvos viable)
+AI_CONSERVE_PERCENT = 35               # AI ships auto-conserve SAMs (1/shot) when remaining SAM ammo < 35%
+PLAYER_NATION = 0x3204                 # TMainForm: player's TBuilderNation pointer
 SHIP = dict(nation=0x14, radar=0xA0B, radar_down=0xA0F, busy=0xDE7, handled=0xE01)
 WINDOWS = ((0x91AD8C, 0x1A6, None),                        # SAMIntercept
            (0x6D0246, 0x4D, None),                         # battle ship panel: the status line
@@ -107,7 +110,9 @@ def build(page, info, doctrine, flight, drones=None, nuclear_sam=None, side_nati
     c.mark("roll"); c.emit(b"\xb8\x64\x00\x00\x00"); c.branch(b"\xe8", n["random"]); c.emit(b"\x3b\xc7"); c.branch(b"\x0f\x8d", "asked")
     c.emit(b"\x66\xc7\x86"); c.u32(SHIP["busy"]); c.emit(b"\x00\x00")
     c.mark("asked"); c.emit(b"\x8b\x56"+bytes([SHIP["nation"]])); c.branch(b"\xe8", doctrine["conserve"])
-    c.emit(b"\x89\x44\x24\x18\x61\x8b\xd3\x8b\xc6"); c.branch(b"\xe9", n["sites"]["shots"]+6)
+    c.emit(b"\x85\xc0"); c.branch(b"\x0f\x85", "conserve_set")
+    c.branch(b"\xe8", flight+0x400)
+    c.mark("conserve_set"); c.emit(b"\x89\x44\x24\x18\x61\x8b\xd3\x8b\xc6"); c.branch(b"\xe9", n["sites"]["shots"]+6)
     code["shots"] = c.finish()
     # The saturation count (ESI ship) -> ECX. RAM light SAMs (fire and forget) count half.
     c = Code(at["handled"]); c.emit(b"\x8b\x8e"); c.u32(SHIP["handled"]); c.branch(b"\xe8", flight)
@@ -197,8 +202,9 @@ def build(page, info, doctrine, flight, drones=None, nuclear_sam=None, side_nati
     c.emit(b"\x8b\x14\x24")                                                     # the missile's nation: EBX
     if side_nation: c.branch(b"\xe8", side_nation)
     c.emit(b"\x8b\xda")
-    combat.researched(c, n, b"\x8b\xd3", tree.EW_SEEKER[0], "seeker"); c.emit(b"\x84\xc0"); c.branch(b"\x0f\x84", "arm")
+    combat.researched(c, n, b"\x8b\xd3", tree.EW_SEEKER[0], "seeker"); c.emit(b"\x84\xc0"); c.branch(b"\x0f\x84", "cap")
     c.emit(b"\x83\x6c\x24\x04"+bytes([tree.EW_SEEKER[1]]))
+    c.mark("cap"); c.emit(b"\x83\x7c\x24\x04"+bytes([DECOY_CAP])+b"\x7e\x08\xc7\x44\x24\x04"); c.u32(DECOY_CAP)
     c.mark("arm")
     if arm_lock:
         c.emit(b"\x8b\xc5\x8b\xd3"); c.branch(b"\xe8", arm_lock); c.emit(b"\x84\xc0"); c.branch(b"\x0f\x84", "out")
@@ -216,7 +222,26 @@ def build(page, info, doctrine, flight, drones=None, nuclear_sam=None, side_nati
     c.mark("out"); c.emit(b"\x58\x5a\x59\xc3")
     code["asbm"] = c.finish()
 
-    room = dict(asbm=0x80, decoy=0x100, shots=0xA0, handled=0x60, fired=0x100, readout=0x100, puts=0x20, putn=0x30)
+    # ai_conserve(ESI ship) -> EAX 1 when an AI ship's intact SAM mounts have < AI_CONSERVE_PERCENT% ammo left.
+    at["ai_conserve"] = flight+0x400
+    c = Code(at["ai_conserve"]); c.emit(b"\x53\x57\x55\xa1"); c.u32(n["main"]); c.emit(b"\x8b\x00\x85\xc0"); c.branch(b"\x0f\x84", "no")
+    c.emit(b"\x8b\xa8"); c.u32(PLAYER_NATION); c.emit(b"\x8b\x56"+bytes([SHIP["nation"]])); c.branch(b"\xe8", n["nation"])
+    c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", "no"); c.emit(b"\x3b\xc5"); c.branch(b"\x0f\x84", "no")
+    c.emit(b"\x8b\x8e"); c.u32(MOUNTS); c.emit(b"\x85\xc9"); c.branch(b"\x0f\x84", "no")
+    c.emit(b"\x8b\x51\x08\x8b\x49\x04\x33\xff\x33\xed")                                # EDI remaining, EBP capacity
+    c.mark("mount"); c.emit(b"\x4a"); c.branch(b"\x0f\x88", "check")
+    c.emit(b"\x8b\x04\x91\x0f\xb6\x58"+bytes([MOUNT["kind"]])+b"\x4b\x83\xfb\x02"); c.branch(b"\x0f\x87", "mount")
+    c.emit(b"\x80\xb8"); c.u32(MOUNT["destroyed"]); c.emit(b"\x00"); c.branch(b"\x0f\x85", "mount")
+    c.emit(b"\x03\xb8"); c.u32(MOUNT["loaded"]); c.emit(b"\x03\x78"+bytes([MOUNT["reloads"]]))
+    c.emit(b"\x8b\x58"+bytes([MOUNT["tubes"]])+b"\x83\xfb\x08"); c.branch(b"\x0f\x8d", "vls"); c.emit(b"\x6b\xdb\x0a")
+    c.mark("vls"); c.emit(b"\x03\xeb"); c.branch(b"\xe9", "mount")
+    c.mark("check"); c.emit(b"\x85\xed"); c.branch(b"\x0f\x8e", "no")
+    c.emit(b"\x6b\xff\x64\x6b\xed"+bytes([AI_CONSERVE_PERCENT])+b"\x3b\xfd"); c.branch(b"\x0f\x8d", "no")
+    c.emit(b"\xb8\x01\x00\x00\x00\x5d\x5f\x5b\xc3")
+    c.mark("no"); c.emit(b"\x33\xc0\x5d\x5f\x5b\xc3")
+    code["ai_conserve"] = c.finish()
+
+    room = dict(asbm=0x80, decoy=0x100, ai_conserve=0x100, shots=0xA0, handled=0x60, fired=0x100, readout=0x100, puts=0x20, putn=0x30)
     wide = lambda text: (text.encode("utf-16-le")+b"\0\0").hex()
     blocks = [flight_block, dict(name="Missile defence: sums", address=sums, bytes="00"*12),
               dict(name="Missile defence: SAM text", address=at["sam"], bytes=wide("SAM ")),

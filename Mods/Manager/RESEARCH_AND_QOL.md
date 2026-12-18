@@ -74,89 +74,29 @@ Hold the **middle mouse button** and drag over the ship picture to pan it (the
 picture is a globe view; this turns on its own drag-rotation for the middle
 button). The wheel still zooms there.
 
-## Invasions
+## Invasions (3-tier overhaul)
 
-With `invade_possessions` at 1 (the default), the invasion buttons accept any
-possession except a nation's main home region: United Kingdom, Germany, Western
-France, Northwestern Spain, Italian West Coast, Austria-Hungary, Japan, Western
-Russia, Eastern USA, Northern China, Turkey, Argentina, Brazil and Persia.
-Natively every possession worth 10 or more (all home regions and the big
-colonies) was closed. Second home regions (Southern France, Western USA, the
-Russian Far East and others) can now be invaded, and invading a home area no
-longer needs your nation to be blockaded. The invasion range check, which also
-closed possessions worth more than 10, follows the same rule for the two
-invasion buttons; the distance limit, the already-invaded check and the AI's
-own invasion planning stay native. The possession window's "Set invasion
-target" button and the monthly invasion check (which dropped any target worth
-more than 15) follow the same rule.
+With `invade_possessions` at 1 (the default), invasions follow a three-tier model:
 
-**Peace terms.** After a won war, the "Select possessions as part of peace
-agreement" list natively offered only possessions worth 10 or less, so big
-colonies such as Western Australia (15) never appeared. It now offers the same
-possessions you may invade: any but a main home region. The game's other rules
-stay: the area must be next to your own possessions, and the total value you
-pick must fit what the peace allows.
+1. **Tier 1 — Protected homelands & semi-home regions:**
+   - All `Value == 200` main home regions remain protected from amphibious invasion and peace annexation (United Kingdom, Germany, Western France, Northwestern Spain, Italian West Coast, Austria-Hungary, Japan, Western Russia, Eastern USA, Northern China, Turkey, Argentina, Brazil, Persia, and equivalent superstate homelands).
+   - The native home-area blockade requirement is restored.
+   - The 9 semi-home regions (`Southern France`, `Eastern Spain`, `Italian East Coast`, `Southeastern seaboard`, `Gulf coast`, `Western USA`, `Russian Far East`, `Eastern Germany`, `Southern China`) are controlled by `allow_semi_home_invasions` (default `1`; set to `0` to protect them alongside `Value == 200` homelands).
+2. **Tier 2 — Large colonies (e.g., India `Value=40`, South Africa `Value=25`):**
+   - Fixes `CheckForInvasionBattles` so targets with `Value > 15` are no longer silently wiped, and fixes the native enemy-check typo so enemy invasion targets clear properly.
+   - Scales effective invasion `Value` in land-battle resolution so high-value colonies are hard multi-turn campaigns (~8–20%/turn with naval supremacy) rather than mathematically impossible.
+   - **Peace terms** offer any possession eligible under the active tier rules (subject to native adjacency and peace-value limits).
+3. **Tier 3 — Peacetime neutral expeditions:**
+   - Neutral possessions can be targeted in **peacetime** (not gated by `AtWar()`), while free wartime neutral grabs are disallowed.
+   - Replaces instant 1-turn flips with multi-turn resistance, expeditionary funds cost, and diplomatic tension spikes with the sea area's sensitive major power and regional powers (stronger for `Value >= 8`, risking war).
 
-**Colonising.** Neutral possessions can be set as invasion targets too (the
-button was greyed out for them). Each turn the landing needs good weather, the
-native blockade rule, more than the native minimum naval force in the sea area,
-and more strength there than any enemy fleets. There is no owner fleet to fight,
-so no invasion battle. On landing the possession becomes yours outright (owner
-and saved owner name, so it stays yours after loading), and you can build bases
-and forts there. The landing message calls it a "Local possession"; that is the
-game's own word for unowned land.
+Set `invade_possessions` to `0` in the package manifest for native rules.
 
-Set `invade_possessions` to 0 in the package manifest for the native rules.
+**Invasions fit the owner** (always on, 0.12.1+). Enemy landings occur only on your possessions, surprise landings are offered only against nations at war with you, and misassigned enemy land fights at unowned possessions clear on the next turn.
 
-**Invasions fit the owner** (always on, 0.12.1). The game turned a battle with
-no ships on one side into an invasion of the battle's possession whoever owned
-it, and the turn's land fighting treated every possession an enemy attacked as
-yours. An East Asian Federation player was told "With our fleet unable to
-interfere, enemy troops invade Weihaiwei!" for a Chinese possession; China then
-fought itself there ("Chinese troops are resisting attacks by Chinese forces"),
-and a Chinese win would have cost the player the defeat's unrest. Now the enemy
-lands (unopposed or after winning a battle) only on your possessions, you are
-offered a surprise landing only at a possession of a nation at war with you,
-and an enemy's land fight at a possession you do not own ends at the next turn,
-which also clears such fights in existing saves.
-
-**New possessions.** The South American West Coast sea area had no
-possessions. The package's `Data/MapData.dat` adds two neutral ones there:
-Chile (bases Valparaiso and Talcahuano, value 6) and Peru (base Callao, value 5,
-oil). Each has coastal fort positions and one generic battle setup, like
-Argentina and Brazil. Saves name possessions rather than numbering them, so
-running campaigns get them too, as neutral land you can colonise. The map
-positions are hand-placed from real coordinates and have not been checked
-in-game yet.
-
-**More ports.** Unused base slots of existing possessions hold new ports
-(`map_ports.py`): Calcutta, Cochin, Vizagapatam and Karachi in India, Galle in
-Ceylon, Bushehr with Persia, Mersa Matruh in Egypt, Marmaris and Canakkale in
-Turkey, Hodeida and Mukalla in Yemen, Changi, Semarang,
-Belawan, Padang, Brunei, Kuching, Kuantan, Akyab, Moulmein and Saigon in
-Southeast Asia. Positions are from real coordinates, not checked in-game.
-
-**The Black Sea.** Since Campaign QoL 0.10.0 it is its own seventeenth sea
-area, linked to the Mediterranean, the way the community Ottoman mod adds it.
-The map file holds its own area count and the game keeps its areas in a list,
-so no code changes; the Mediterranean is back to its native box. Its regions
-(`map_ports.py`, copies of Chile's data block with one plain meeting battle
-each):
-
-- Southern Russia, now the Crimea: Sevastopol, Eupatoria, Feodosia, Kerch.
-  Russian in the 1890 and 1900 starts, Soviet in 1920 and 1935 (the package
-  ships `MapData1920.dat` with it), Warsaw Pact in 1947-1980, Russian
-  Federation in 2000.
-- From 0.11.0, as in the Ottoman mod: Odessa (Odessa, Nikolaev, Kherson), Kuban
-  (Novorossiysk, Sochi), Georgia (Batum, Poti, Sukhum), Donbass (Mariupol,
-  Berdyansk) and Rostov (Taganrog, Yeysk), the last two on the Sea of Azov.
-  Russian, Soviet and Warsaw Pact like Southern Russia; in 2000 Kuban and
-  Rostov are the Russian Federation's, Odessa, Donbass and Georgia neutral.
-- Romania (Constanta) and Bulgaria (Varna, Burgas): neutral, Warsaw Pact in
-  1947-1980.
-- Northern Anatolia (Sinop, Samsun, Trabzon, Eregli, Constantinople): neutral
-  until 1935, then with Turkey: European NATO in 1947-1980, the Middle East
-  Federation in 2000.
+**MapData, The Netherlands & verified landing coordinates (`map_ports.py`, `coldwar_data.py`, `superstates_data.py`):**
+- **The Netherlands:** Rebalanced to `Value = 8` with valid coastal `WM0WaypointLL` and North Sea approaches; all 3 Dutch `BaseENP` approaches cleared outside `NoGo.LYR` and `RTWShallow.LYR`.
+- **Verified coastal `WM0` coordinates:** All 60+ added and unlocked landing regions (South America West Coast — Chile & Peru; Black Sea — Crimea, Odessa, Kuban, Georgia, Donbass, Rostov, Romania, Bulgaria, Northern Anatolia; expanded ports across India, Ceylon, Persia, Egypt, Turkey, Yemen, and Southeast Asia; plus 1947–2000 start-year maps) carry verified coastal-water `WM0WaypointLL` inside `WorldRTW.LYR` water and outside `NoGo.LYR`/`RTWShallow.LYR`, with basin-appropriate `StartpointRndDist` and `WM0LastYear = 2099`. Fixed `Donbass` (`Mariupol`) `BaseENP0` and `Crete` (`Heraklion`) `BaseLoc`.
 
 The Warsaw Pact, Russian Federation, European NATO and Middle East Federation
 battle files have Black Sea meetings. The native nations' battle files do not,

@@ -359,13 +359,23 @@ def check_managed_files(current):
 
 
 def atomic_copy(source, dest):
+    source, dest = Path(source), Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.is_file() and dest.stat().st_size == source.stat().st_size and sha(dest) == sha(source):
+        return
     temporary = dest.with_name(dest.name + ".rtwmod-tmp")
     if temporary.exists():
         raise ValueError(f"A previous temporary file needs inspection: {temporary}")
     try:
         shutil.copy2(source, temporary)
         temporary.replace(dest)
+    except PermissionError as error:
+        temporary.unlink(missing_ok=True)
+        code = getattr(error, "winerror", None) or 5
+        raise ValueError(
+            f"Cannot replace {dest.name} because another process is locking it (WinError {code}). "
+            "Close RTW3 and restart the Mod Manager (or end any leftover RTW3.exe in Task Manager), then try again."
+        ) from error
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
@@ -415,7 +425,14 @@ def apply(enabled):
                 elif dest.exists():
                     displaced = inside(transaction / "removed-mod-files", rel)
                     displaced.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(dest), str(displaced))
+                    try:
+                        shutil.move(str(dest), str(displaced))
+                    except PermissionError as error:
+                        code = getattr(error, "winerror", None) or 5
+                        raise ValueError(
+                            f"Cannot remove {dest.name} because another process is locking it (WinError {code}). "
+                            "Close RTW3 and restart the Mod Manager (or end any leftover RTW3.exe in Task Manager), then try again."
+                        ) from error
         except Exception:
             for key, record in before.items():
                 dest = target_path(record["target"], allow_dll_loader=True)

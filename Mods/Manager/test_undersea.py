@@ -161,10 +161,12 @@ class SubmarineTests(unittest.TestCase):
         world.put(DATA+0xF000, 102); self.run_pass(world)                      # two minutes at 8 knots
         self.assertEqual([e for e in world.log if e[0] == "move"], [("move", 90, 777)])
         self.assertEqual([world.get(SUB+0x14+4*i) for i in range(3)], [0x111, 0x222, 0x333])
+        self.assertEqual([world.get(SUB+0x20+4*i) for i in range(3)], [0x111, 0x222, 0x333])   # map icon moves too
         self.assertEqual(world.reg("EAX"), world.get(N["submarines"]))         # the native pass's MOV
 
     def test_it_holds_inside_its_torpedo_range_and_out_of_the_fight(self):
-        for options in (dict(distance=3900), dict(distance=10000, state=0x7FFFFFFF)):
+        for options in (dict(distance=3900), dict(distance=10000, state=1), dict(distance=10000, state=15),
+                        dict(distance=10000, state=0x7FFFFFFF)):
             world = self.world(100, **options); self.run_pass(world)
             world.put(DATA+0xF000, 101); self.run_pass(world)
             self.assertEqual([e for e in world.log if e[0] == "move"], [], options)
@@ -179,11 +181,22 @@ class HearingTests(unittest.TestCase):
             SubmarineTests.run_pass(self, world); world.put(DATA+0xF000, 101); SubmarineTests.run_pass(self, world)
             self.assertEqual(bool([e for e in world.log if e[0] == "move"]), moves, (distance, player_side, active))
 
+    def test_conventional_submarine_hearing_scales_by_era(self):
+        # 1890-1919: 5,000 yd (10,000 active); 1920-1939: 8,000 yd (16,000 active); 1940+: 12,000 yd (24,000 active)
+        year_slot = DATA+0xF040
+        for year, distance, active, moves in ((1914, 4900, 0, True), (1914, 5100, 0, False), (1914, 9900, 1, True),
+                                              (1914, 10100, 1, False), (1935, 7900, 0, True), (1935, 8100, 0, False),
+                                              (1935, 15900, 1, True), (1944, 11900, 0, True), (1944, 12100, 0, False)):
+            world = SubmarineTests.world(self, 100, distance, player_side=1, active=active)
+            world.put(N["year"], year_slot); world.put(year_slot, year)
+            SubmarineTests.run_pass(self, world); world.put(DATA+0xF000, 101); SubmarineTests.run_pass(self, world)
+            self.assertEqual(bool([e for e in world.log if e[0] == "move"]), moves, (year, distance, active))
+
 
 class SonarTests(unittest.TestCase):
     PLAYER, ENEMY = 3, 0   # nation indexes; battle sides 1 (the player's) and 0
 
-    def world(self, distance, quiet=(), listen=(), active=0, kind=18):
+    def world(self, distance, quiet=(), listen=(), active=0, kind=18, torp_side=0):
         world = World(); battle(world)
         nations = {self.PLAYER: NATION, self.ENEMY: NATION+0x400}
         owned = {NATION: set(listen), NATION+0x400: set(quiet)}
@@ -194,7 +207,7 @@ class SonarTests(unittest.TestCase):
         world.put(N["ships"], ships); world.put(ships, ship_list)
         world.put(ship_list+4, ship_list+0x40); world.put(ship_list+8, 1); world.put(ship_list+0x40, SHIP)
         world.put(N["player_side"], DATA+0xF030); world.put(DATA+0xF030, 1); world.put(sonar_flag(world), active, 1)
-        world.vm.mem_write(TORP, bytes(0x50)); world.put(TORP+0x28, kind); world.put(TORP+0x3E, 0)
+        world.vm.mem_write(TORP, bytes(0x50)); world.put(TORP+0x28, kind); world.put(TORP+0x3E, torp_side)
         world.stubs[N["afloat"]] = lambda: 1
         world.stubs[N["distance"]] = lambda: distance if world.reg("EAX") == SHIP else 999999
         return world
@@ -217,9 +230,86 @@ class SonarTests(unittest.TestCase):
                                         (dict(quiet={916}, listen={1113}), 2100, False),
                                         (dict(quiet={916}, listen={1113}, active=1), 2900, True),   # ACTIVE: +50%
                                         (dict(listen={1122, 1140}), 3900, True),
-                                        (dict(kind=31), 999999, True)):                             # a missile
+                                        (dict(kind=31), 999999, True),                              # a missile
+                                        (dict(torp_side=3), 999999, True),                          # friendly sub (player_side+2)
+                                        (dict(torp_side=2), 1600, False),                           # enemy sub (enemy_side+2): hidden
+                                        (dict(torp_side=2), 1400, True),                            # enemy sub: wake seen
+                                        (dict(torp_side=2, quiet={916}), 1400, False)):             # enemy quiet sub: hidden
             world = self.world(distance, **options)
             self.assertEqual(self.drawn(world), seen, (options, distance))
+
+
+class SubmarineDrawTests(unittest.TestCase):
+    def draw_flag(self, world):
+        return world.named["Undersea: homing"] + 0xC14
+
+    def test_static_map_build_skips_submarines_and_keeps_static_markers(self):
+        world = World()
+        world.put(FORM+0x498, 0x12345678)
+        self.assertEqual(world.get(self.draw_flag(world), 1), 0)
+        self.assertTrue(world.run(0x8B09E5, N["sub_draw_tail_cont"], EBX=FORM, EBP=FRAME))
+        self.assertEqual(world.reg("EDX"), 0x12345678)
+
+    def test_dynamic_frame_draw_runs_native_dynamic_then_submarines_only(self):
+        world = World()
+        flag = self.draw_flag(world)
+        world.stubs[N["draw_dynamic"]] = lambda: (world.note("dynamic", world.reg("EAX"), world.get(flag, 1)), 0)[1]
+        world.stubs[N["draw_subs"]] = lambda: (world.note("subs", world.reg("EAX"), world.reg("EDX") & 0xFF, world.get(flag, 1)), 0)[1]
+        self.assertTrue(world.run(0x893AE5, 0x893AEC, EBX=FORM, EBP=FRAME))
+        self.assertEqual(world.log, [("dynamic", FORM, 0), ("subs", FORM, 1, 1)])
+        self.assertEqual(world.get(flag, 1), 0)
+        world.put(flag, 1, 1)
+        world.put(N["submarines"], 0xCAFEBABE)
+        self.assertTrue(world.run(0x8B09E5, N["sub_draw_loop"], EBX=FORM, EBP=FRAME))
+        self.assertEqual(world.reg("EAX"), 0xCAFEBABE)
+        self.assertTrue(world.run(0x8B0B18, N["sub_draw_epilogue"], EBX=FORM, EBP=FRAME))
+
+    def test_asw_battle_log_kill_and_evade_feedback_player_only(self):
+        import modern_research as modern
+        from test_modern_railgun import BLOB, CODE
+        details = modern.discover(BLOB, 0x301000)
+        blocks, plans, _ = modern.build(CODE, details)
+        modern.validate_runtime_blocks(blocks, CODE, modern.runtime_allocation_size(details))
+        for items, kind in ((blocks, "block"), (plans, "plan")):
+            spans = sorted((it["address"], it["address"]+len(bytes.fromhex(it.get("bytes") or it["original"])),
+                            it.get("name") or it.get("label")) for it in items)
+            for (_, e1, n1), (s2, _, n2) in zip(spans, spans[1:]):
+                self.assertLessEqual(e1, s2, f"{kind} overlap: {n1} vs {n2}")
+
+        def setup(side, helo=0):
+            world = World(); battle(world); fighting(world, SHIP, side=side)
+            world.put(SHIP+0x9E5, helo, 1)
+            world.vm.mem_write(SUB, bytes(0x50))
+            world.put(N["player_side"], DATA+0xE400); world.put(DATA+0xE400, 0)
+            world.put(FRAME-4, FORM); world.put(FORM+0x7F8, LOG); world.put(LOG, LOG+0x100); world.put(LOG+0x140, LOG+0x200)
+            world.stubs[LOG+0x200] = lambda: world.note("log", world.text(world.reg("EDX")), world.reg("ECX"))
+            world.stubs[N["name"]] = lambda: (world.put(world.reg("EDX"), world.string("Fletcher")), 0)[1]
+            return world
+
+        w = setup(side=0, helo=0)
+        self.assertTrue(w.run(0x8B91C9, N["asw_kill_back"], EBX=SHIP, ESI=SUB, EBP=FRAME))
+        self.assertEqual(w.get(SUB+0x10), sea.OUT)
+        self.assertEqual([e for e in w.log if e[0] == "log"], [("log", "7Fletcher"+sea.TEXT["asw_kill"], SHIP)])
+
+        w = setup(side=0, helo=1)
+        self.assertTrue(w.run(0x8B91C9, N["asw_kill_back"], EBX=SHIP, ESI=SUB, EBP=FRAME))
+        self.assertEqual(w.get(SUB+0x10), sea.OUT)
+        self.assertEqual([e for e in w.log if e[0] == "log"], [("log", "7Fletcher"+sea.TEXT["asw_kill_helo"], SHIP)])
+
+        w = setup(side=1, helo=1)
+        self.assertTrue(w.run(0x8B91C9, N["asw_kill_back"], EBX=SHIP, ESI=SUB, EBP=FRAME))
+        self.assertEqual(w.get(SUB+0x10), sea.OUT)
+        self.assertEqual([e for e in w.log if e[0] == "log"], [])
+
+        w = setup(side=0)
+        self.assertTrue(w.run(0x8B9422, N["asw_evade_back"], EAX=45, EBX=SHIP, ESI=SUB, EBP=FRAME))
+        self.assertEqual(w.get(SUB+0x10), 75)
+        self.assertEqual([e for e in w.log if e[0] == "log"], [("log", "7Fletcher"+sea.TEXT["asw_evade"], SHIP)])
+
+        w = setup(side=1)
+        self.assertTrue(w.run(0x8B9422, N["asw_evade_back"], EAX=45, EBX=SHIP, ESI=SUB, EBP=FRAME))
+        self.assertEqual(w.get(SUB+0x10), 75)
+        self.assertEqual([e for e in w.log if e[0] == "log"], [])
 
 
 def sea_reg(name):

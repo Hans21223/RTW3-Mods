@@ -1511,3 +1511,11 @@ loaded, saved or advanced for this startup check, and battle FPS was not measure
 
 The complete technology inventory is in
 `Mods/Library/timeline-2030/research-index.json`.
+
+## December 2026 battle fixes (`modern_carrier.py` & `undersea.py`)
+
+- **Carrier radar CAP scramble & airborne-only `NearestEnemyAir` (`Mods/CampaignOverhaul/modern_carrier.py`):**
+  - `NEAREST_AIR_AIRBORNE` (`0x9777C9`): switches `GetAircraftCount` mode from `0x0E` to `0x06` so `NearestEnemyAir` matches only **airborne** enemy formations (`status` in `6..9`) instead of grounded/hangared squadrons.
+  - `cap_scramble` (`0x9754DB`): replaces the native radar scramble loop so it checks flight-deck damage and `CanLaunchAir`, compares active CAP against force CAP density (`CAPDensityPercent`), selects only ready-pool fighter squadrons (`status == 0`, never hijacking strike escorts or already-launched CAP), and scrambles at most one flight of `min(4, quota - active_cap)` aircraft per trigger. Verified in `Mods/Manager/test_modern_carrier.py`.
+- **Undersea & submarine torpedo fixes (`Mods/CampaignOverhaul/undersea.py`):**
+  - Fixed cooldown-shadowing in the undersea combat hook and restored friendly submarine torpedo visibility during tactical battles.

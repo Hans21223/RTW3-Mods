@@ -52,11 +52,11 @@ class ResearchBudgetTests(unittest.TestCase):
             for effort in (-5,0,1,cost//5-1,cost//5):
                 self.assertEqual(self.run_cap(cost,effort),self.run_cap(cost,effort,native=True))
 
-    def test_effort_above_the_limit_counts_at_half_rate_up_to_sixty_percent(self):
+    def test_effort_above_the_limit_counts_at_half_rate_up_to_forty_percent(self):
         for cost in (120000,240000,800000):
             cap=cost//5
             for effort in (cap+1,cap+2,2*cap,3*cap,5*cap,50*cap,0x7fffffff):
-                expected=cap+min((effort-cap)*50//100,cost*60//100-cap)
+                expected=cap+min((effort-cap)*50//100,cost*40//100-cap)
                 self.assertEqual(self.run_cap(cost,effort),expected)
             self.assertGreater(self.run_cap(cost,3*cap),self.run_cap(cost,2*cap))
 

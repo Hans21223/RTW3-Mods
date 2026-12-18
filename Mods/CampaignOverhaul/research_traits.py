@@ -16,7 +16,7 @@ from campaign_security import Code
 from hull_rules import patch
 
 REPORT = Path(__file__).with_name("research_traits_report.json")
-DEFAULTS = dict(research_advantage_bonus_percent=50, technical_excellence_bonus_percent=25)
+DEFAULTS = dict(research_advantage_bonus_percent=30, technical_excellence_bonus_percent=15)
 BOUNDS = dict(research_advantage_bonus_percent=(0,300), technical_excellence_bonus_percent=(0,200))
 WINDOWS = (
     (0x76225c,32,"a06e1c9ef6bd70caff83cdf2deba2cd5a56be580e1985437da8d3e1418326d5d"),

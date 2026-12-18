@@ -225,6 +225,16 @@ class SuperSuperfiringTests(unittest.TestCase):
         self.put(ORIG_LIST+8, len(specs))
         return out
 
+    def missile_mounts(self, *letters):
+        out = []
+        for i, letter in enumerate(letters):
+            t = TORPS_MEM+0x40*i; out.append(t)
+            self.vm.mem_write(t, bytes(0x40))
+            self.put(t+feature.CODE, ord(letter), 2)
+            self.put(TORP_ITEMS+4*i, t)
+        self.put(TORP_LIST+8, len(letters))
+        return out
+
     def emulate(self, start, stop, **registers):
         regs = dict(EAX=0, EBX=0x1111, ECX=0, EDX=0, ESI=0x2222, EDI=0x3333, EBP=FRAME, ESP=STACK+0x8000)
         regs.update(registers)
@@ -300,6 +310,35 @@ class SuperSuperfiringTests(unittest.TestCase):
         self.assertEqual(self.label(b3), ("BBB", [("assign", FRAME-0x14, "Forward super-superfiring")]))
         self.assertEqual(self.label(x2), ("XX", [("assign", FRAME-0x14, "Aft super-superfiring")]))
         self.assertEqual(self.label(a), (None, []))
+
+    def test_missile_at_b_keeps_gun_turret_labeled_bb_and_supports_missile_bb(self):
+        # Larc's scenario: missile launcher in B + gun turret at A and BB -> gun turret stays BB!
+        a, b_gun = self.turrets("A", "B")
+        self.missile_mounts("B")
+        self.assertEqual(self.label(b_gun), ("BB", [("assign", FRAME-0x14, "Forward super-superfiring")]))
+        # Two missiles in B + gun turret in B -> gun turret is BBB!
+        self.missile_mounts("B", "B")
+        self.assertEqual(self.label(b_gun), ("BBB", [("assign", FRAME-0x14, "Forward super-superfiring")]))
+        # list_thunk counts missile in B so BB is offered in both Add turret & Add missile dialogs
+        code_b = feature.list_thunk(CODE+0x2C00, INFO, "B", self.texts)
+        self.calls = []; self.turrets("A"); self.missile_mounts("B")
+        self.call(code_b, at=CODE+0x2C00, EAX=DIALOG, EDX=0x7777)
+        self.assertEqual([c for c in self.calls if c[0] == "added"], [("added", "BB - Forward super-superfiring")])
+        # missile_label_thunk: gun in B + missile in B -> missile labeled BB
+        self.turrets("A", "B")
+        m_b = self.missile_mounts("B")[0]
+        sp = STACK+0x8000; self.put(sp-4, 0x5EB); self.put(sp-8, 0xC0DE)
+        self.calls = []
+        self.call(feature.missile_label_thunk(CODE+0x2E00, INFO, self.texts), at=CODE+0x2E00,
+                  EAX=ord("B"), EDX=FRAME-0x14, EBX=m_b, ESP=sp-8)
+        self.assertEqual(self.text(self.get(sp-4)), "BB")
+        # missile_place_thunk: BB missile shifts 1 spacing midships (A=3000, B=2000 -> 1000)
+        self.vm.mem_write(TEXT, "BB - Forward super-superfiring".encode("utf-16-le")+b"\0\0")
+        self.put(FRAME-0x10, TEXT); self.put(FRAME-0x4, m_b)
+        self.put(FRAME-0x18, 55); self.put(FRAME-0x14, 2000)
+        self.vm.mem_write(CODE+0x3100, feature.missile_place_thunk(CODE+0x3100, INFO, BACK))
+        self.emulate(CODE+0x3100, BACK, ESI=DESIGNER)
+        self.assertEqual((self.get(m_b+0x13), self.get(m_b+feature.MOUNT_DISTANCE)), (55, 1000))
 
     def test_superlinear_barbette_weight_with_extra_tier_flat(self):
         # 16" triple (guns=3, flat=7) with base weight 1000 -> native B=1107, X=1057
@@ -551,13 +590,17 @@ class SuperSuperfiringTests(unittest.TestCase):
             "topside_load": 0x94A127, "topside_cap": 0x94C597, "ai_adopt": 0x7B6AAD,
             "rebuild_diff_hi": 0x5E3C3F, "rebuild_diff_lo": 0x5E3D82,
             "rebuild_same": 0x5E3F29, "rebuild_changed": 0x94939C,
+            "list_mB1": 0x5BA147, "list_mX1": 0x5BA22B, "list_mB2": 0x5BA33A, "list_mX2": 0x5BA61C,
+            "place_m": 0x5EEB98, "label_m": 0x5EE845,
         })
         self.assertEqual(info["designer"], 0x9F7A34)
         self.assertEqual(info["turret_class"], 0x933740)
         blocks, plans = feature.build(0x10000000, info)
-        self.assertEqual([len(bytes.fromhex(p["replacement"])) for p in plans], [5, 5, 12, 5, 5, 5, 6, 6, 5, 5, 5, 5, 5])
+        self.assertEqual([len(bytes.fromhex(p["replacement"])) for p in plans],
+                         [5, 5, 12, 5, 5, 5, 6, 6, 5, 5, 5, 5, 5, 5, 5, 5, 5, 15, 5])
         self.assertEqual([bytes.fromhex(p["replacement"])[0] for p in plans],
-                         [0xE8, 0xE8, 0xE9, 0xE8, 0xE9, 0xE8, 0xE9, 0xE9, 0xE8, 0xE8, 0xE8, 0xE8, 0xE8])
+                         [0xE8, 0xE8, 0xE9, 0xE8, 0xE9, 0xE8, 0xE9, 0xE9, 0xE8, 0xE8, 0xE8, 0xE8, 0xE8,
+                          0xE8, 0xE8, 0xE8, 0xE8, 0xE9, 0xE8])
         # Verify mutated native code is rejected
         changed = bytearray(blob); changed[0x94A128-feature.BASE] ^= 1
         with self.assertRaisesRegex(ValueError, "changed native code: topside_load"):
@@ -616,8 +659,9 @@ class SuperSuperfiringTests(unittest.TestCase):
             self.assertEqual(info["sites"]["ai_adopt"], 0x7B6AAD + delta)
             self.assertEqual(info["sites"]["rebuild_same"], 0x5E3F29 + delta)
             self.assertEqual(info["sites"]["rebuild_changed"], 0x94939C + delta)
+            self.assertEqual(info["sites"]["place_m"], 0x5EEB98 + delta)
             blocks, plans = feature.build(0x10000000, info)
-            self.assertEqual(len(plans), 13)
+            self.assertEqual(len(plans), 19)
             # Mutating the relocated operand in random must still be rejected
             bad = bytearray(reloc)
             bad[0x307837 - feature.BASE] ^= 1

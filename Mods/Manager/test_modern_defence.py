@@ -167,5 +167,26 @@ class DefenceTests(unittest.TestCase):
             self.run_site("handled")
             self.assertEqual((w.reg("ECX"), w.reg("EBP"), w.reg("EAX")), (counted, FRAME, 0x11), (owned, radar, handled))
 
+    def test_combined_ecm_ew_and_drones_are_capped_at_65_percent(self):
+        (jam, _, _), (decoy, _, _) = tree.EW_SUITES
+        w = self.ship(5); w.owned = {jam, decoy, tree.DRONE_SWARMS[0]}
+        w.put(SHIP+defence.DESIGN_YEAR, 2030); w.put(SHIP+0x9E5, 1, 1)   # helicopter deck -> drone ship
+        self.assertEqual(self.decoy(w, side=3, percent=55), defence.DECOY_CAP)
+
+    def test_ai_ships_auto_conserve_sams_below_35_percent_ammo(self):
+        AI_NATION = NATION+0x400
+        for nation_idx, mounts, expected in (
+            (2, ((2, 32, 11, 0, 0),), 1),
+            (2, ((2, 32, 12, 0, 0),), 0),
+            (2, ((1, 2, 2, 4, 0),), 1),
+            (2, ((1, 2, 2, 6, 0),), 0),
+            (3, ((2, 32, 4, 0, 0),), 0),
+        ):
+            w = self.ship(5); w.put(SHIP+defence.SHIP["nation"], nation_idx)
+            w.stubs[INFO["nation"]] = lambda: NATION if w.reg("EDX") == 3 else (AI_NATION if w.reg("EDX") == 2 else 0)
+            self.mounts(*mounts)
+            self.run_site("shots")
+            self.assertEqual(w.reg("ECX"), expected, (nation_idx, mounts))
+
 
 if __name__ == "__main__": unittest.main(verbosity=2)

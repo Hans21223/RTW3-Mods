@@ -7,21 +7,32 @@ Your enabled selection is preserved; this update does not enable optional mods.
 
 ## What changed
 
-- One reviewed adapter registry defines settings, launch flags, dependencies and
-  ordering. Adding an adapter no longer needs separate routing tables in the
-  manager backend and launcher.
-- One Python startup host loads the selected runtime adapters. It does not start
-  a separate Python interpreter for each mod. The F10 companion remains separate.
-- Every write through `weekly_runtime.write_code` has an owning adapter and a
-  byte range. An overlap is refused before the conflicting write. An adapter can
-  undo its own exact patch during rollback. Another adapter cannot overwrite it.
+- One reviewed adapter registry (`runtime_registry.py`, 25 adapters) defines settings,
+  launch flags, dependencies and ordering. Adding an adapter no longer needs separate
+  routing tables in the manager backend and launcher.
+- One Python startup host (`runtime_host.py`) loads the selected runtime adapters.
+  It does not start a separate Python interpreter for each mod. The F10 companion remains separate.
+- **Startup performance & `RTW3Loader` coordination (December 2026):**
+  - `launch.py:wait_rtw3loader()` waits for `RTW3Loader` (`version.dll`) to finish
+    initializing for the launched PID when present, preventing races with its
+    background loader thread.
+  - `weekly_runtime.wait_for_unpacked_text()` polls live `.text` until Steam DRM
+    finishes unpacking, then seeds a session-scoped `.text` snapshot cache
+    (`set_text_cache` / `seed_text_cache`) kept in sync on every code write,
+    avoiding 20+ redundant multi-megabyte `ReadProcessMemory` passes.
+  - `weekly_runtime.write_code_batch()` applies multi-site adapter patches with
+    one `VirtualProtectEx` / `FlushInstructionCache` span per batch, and
+    `HookLedger` uses `bisect`-indexed sorted intervals for O(log N) overlap checks.
+- Every write through `weekly_runtime.write_code` / `write_code_batch` has an owning
+  adapter and a byte range. An overlap is refused before the conflicting write. An adapter
+  can undo its own exact patch during rollback. Another adapter cannot overwrite it.
 - New patches are read back immediately and checked again at the end of startup.
   A report records loaded/failed adapters, ownership, settings and elapsed time.
 - Reports identify the process by executable path, PID, module base **and creation
   time**. Old reports are historical evidence, never proof of a current session.
 - The modern-research relocation reader caches only immutable PE relocation
-  offsets within the host, keyed on file identity, size and timestamps. It still
-  checks native method signatures and reads fresh live code for each adapter.
+  offsets within the host, keyed on file identity, size and timestamps. Signature
+  checks remain mandatory for every adapter.
 
 These changes improve startup overhead, observability and extension maintenance.
 They do not replace the proprietary engine, add arbitrary native mod APIs or
@@ -61,8 +72,10 @@ running configuration.
 ## Authoring a package
 
 Existing schema-1 packages remain supported. Imports contain approved content or
-select a reviewed adapter; importing a ZIP does not execute Python or DLLs. A
-runtime tuning package, for example, can contain only this `mod.json`:
+select a reviewed adapter; importing a ZIP never executes Python scripts. Third-party
+`RTW3Loader` DLL packages (`version.dll`, `RTW3Loader/mods/*.dll`, `RTW3Loader/*.ini`)
+are auto-discovered in `Mods/Library/` or imported only with explicit user approval
+(`dll_loader: true`). A runtime tuning package, for example, can contain only this `mod.json`:
 
 ```json
 {

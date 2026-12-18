@@ -44,6 +44,8 @@ WINDOWS = (
     (0x9514E0, 0x130, "ba1d8969160973d4be8898c39e05f90ea3057f0100e89895ba770583f685157c"),  # ship type abbreviation
     (0x951B0E, 0x30, "7e1aa93c817bad6a9feabc0462608feb4a7838bf1498013895acb1accab9eed1"),   # ship type reader: unknown
     (0x950090, 0x10, "37acde6a552d53652a871876e0b8d1050b244bafeee6c2c6901d8f7d0490bfe0"),   # IsCarrier: CV, CVL
+    (0x82A5B4, 0x10, "29ad8c2ebf3979ef8a6b0d521b0d21a0d19816951606f4c091d3ac0ded37dbaf"),   # TCampaignShip.IsCarrier: CV, CVL
+    (0x946588, 0x18, "5beb9a0f2f0167dfaabfda1f84aadd3f1a6018c7b8b96054f70f1b9ea4dc8dab"),   # IdentifyShipType: CV/CVL check
     (0x916F90, 0x60, "9b630e265d4bbb5e0bafce313bea31d56a7153cd7886493106011b5e86ed1a79"),   # ship AA values (heavy)
     (0x960D8F, 0x10, "90f57e32d8e694d35f3d4f3099521936c2bc85248039aa30b4496ff158db98d3"),   # air attack: heavy AA of each ship near the target
     (0x960E14, 0x10, "b053d6efd2bc3180de971e2bfd4ef2c3c209baef89011044683594d14cf8e4b1"),
@@ -59,11 +61,13 @@ BBV_TACTICAL = (0x866BEE, 0x868D63, 0x868FA0, 0x86C36B, 0x86CE8C, 0x86D0C3, 0x86
 BBV_TYPES = (0, 1)   # BB, BC
 AV = 8               # an AV with a flight deck is a hybrid too (VTOL fighters, modern_carrier)
 NATIVE = dict(asw_back=0x813EDC, weight_factor=0x93973C, cost_factor=0x93A67C, nuclear_back=0x90991F,
-              type_back=0x95160A, reader_back=0x951B1E, reader_found=0x951B36, equal=0x30C7CC)
+              type_back=0x95160A, reader_back=0x951B1E, reader_found=0x951B36, equal=0x30C7CC,
+              identify_back=0x94658E)
 SITES = (("asw", 0x813ED5, 7), ("weight", 0x93967D, 6), ("cost", 0x93A3BB, 6), ("fire1", 0x913087, 7),
          ("fire2", 0x9132C7, 7), ("fire3", 0x9134FB, 7), ("fire4", 0x91363D, 7), ("fire5", 0x9137EE, 7),
          ("usv_name", 0x6C1AA2, 5), ("usv_design", 0x6C1AC1, 5), ("nuclear", 0x90991A, 5), ("type_name", 0x951605, 5),
-         ("type_reader", 0x951B18, 6), ("is_carrier", 0x950090, 7),
+         ("type_reader", 0x951B18, 6), ("is_carrier", 0x950090, 7), ("is_campaign_carrier", 0x82A5B4, 7),
+         ("identify_type", 0x946588, 6),
          ("haa1", 0x960D91, 5), ("haa2", 0x960E16, 5), ("haa3", 0x960F7A, 5))
 CALLS = {"weight": "weight", "cost": "cost", **{f"fire{i}": "fire" for i in range(1, 6)},   # call sites, not jumps
          **{f"haa{i}": "haa" for i in range(1, 4)}}
@@ -108,7 +112,8 @@ def build(page, info, ext, doctrine=None, drones=None):
     at = dict(asw=page, composite=page+0x100, weight=page+0x180, cost=page+0x1C0, fire=page+0x200,
               usv_name=page+0x240, usv_design=page+0x2C0, quiet=page+0x340, nuclear=page+0x600, type_name=page+0x3C0,
               type_reader=page+0x400, is_carrier=page+0x440, bbv_table=page+0x4C0, texts=page+0x800, factors=page+0x7F0,
-              haa=page+0x700, haa_slots=page+0x560, frigate_year=page+0x7E0, frigate_type=page+0x7E4)
+              haa=page+0x700, haa_slots=page+0x560, frigate_year=page+0x7E0, frigate_type=page+0x7E4,
+              is_campaign_carrier=page+0xC00, identify_type=page+0xD00)
     n, code = info, {}
     site = {s["name"]: s for s in info["sites"]}
     texts, cursor = {}, at["texts"]
@@ -257,6 +262,51 @@ def build(page, info, ext, doctrine=None, drones=None):
     c.mark("yes"); c.emit(b"\xb8\x01\x00\x00\x00\x59\xc3")
     c.mark("no"); c.emit(b"\x33\xc0\x59\xc3")
     code["is_carrier"] = c.finish()
+
+    # TCampaignShip.IsCarrier(EAX cship) -> AL 0/1, preserving EBX/ECX/EDX/ESI/EDI/EBP (used by Air group management,
+    # squadron assignment/transfer, and campaign carrier checks). CV/CVL return 1 immediately; BB/BC (BBV) or AV with
+    # AircraftCapacity ([cship+0xEB]) > 0 also scan nation.Designs ([nation+0x119]) for DesignID ([cship+0x08]) without
+    # calling GetDesignByID (which shows a popup on missing ID) and return 1 when TShip.FlightDeck ([design+0x9D9]) != 0.
+    c = Code(at["is_campaign_carrier"]); c.emit(b"\x53\x51\x52\x56\x57\x8b\xd8")    # ebx = cship
+    c.emit(b"\x0f\xb6\x43\x14\x3c\x05"); c.branch(b"\x0f\x84", "yes")
+    c.emit(b"\x3c\x06"); c.branch(b"\x0f\x84", "yes")
+    c.emit(b"\x3c"+bytes([max(BBV_TYPES)])); c.branch(b"\x0f\x86", "hybrid")
+    c.emit(b"\x3c"+bytes([AV])); c.branch(b"\x0f\x85", "no")
+    c.mark("hybrid")
+    c.emit(b"\x83\xbb"); c.u32(0xEB); c.emit(b"\x00"); c.branch(b"\x0f\x8e", "no") # AircraftCapacity > 0
+    c.emit(b"\x8b\x53\x61")                                                        # edx = nation_idx
+    c.emit(b"\xa1"); c.u32(n["main"]); c.emit(b"\x8b\x00\x85\xc0"); c.branch(b"\x0f\x84", "no")
+    c.branch(b"\xe8", n["nation"]); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", "no")
+    c.emit(b"\x8b\xb0"); c.u32(0x119); c.emit(b"\x85\xf6"); c.branch(b"\x0f\x84", "no")
+    c.emit(b"\x8b\x4e\x08\x85\xc9"); c.branch(b"\x0f\x8e", "no")                   # ecx = count
+    c.emit(b"\x8b\x76\x04\x8b\x53\x08")                                            # esi = items*, edx = cship.DesignID
+    c.mark("scan")
+    c.emit(b"\x8b\x3e\x85\xff"); c.branch(b"\x0f\x84", "step")
+    c.emit(b"\x39\x57\x18"); c.branch(b"\x0f\x85", "step")                         # design.DesignID == cship.DesignID
+    c.emit(b"\x80\xbf"); c.u32(0x9D9); c.emit(b"\x00"); c.branch(b"\x0f\x85", "yes")
+    c.branch(b"\xe9", "no")
+    c.mark("step"); c.emit(b"\x83\xc6\x04\x49"); c.branch(b"\x0f\x85", "scan")
+    c.mark("no"); c.emit(b"\x33\xc0"); c.branch(b"\xe9", "ret")
+    c.mark("yes"); c.emit(b"\xb8\x01\x00\x00\x00")
+    c.mark("ret"); c.emit(b"\x5f\x5e\x5a\x59\x5b\xc3")
+    code["is_campaign_carrier"] = c.finish()
+
+    # IdentifyShipType(EAX design) -> AL ship type: keep hybrid BBVs (BB/BC with FlightDeck != 0, AircraftCapacity > 0,
+    # Turrets.Count > 0, and main gun calibre >= 9") and flight-deck AVs (AV with FlightDeck != 0 and AircraftCapacity
+    # > 0) as their selected type instead of reclassifying them as CV/CVL. Stripped BB/BC -> CV conversions (0 turrets
+    # or <= 8" main guns) still fall through to native IdentifyShipType normally. Keeps all registers except EAX.
+    c = Code(at["identify_type"]); c.emit(b"\x52\x0f\xb6\x90"); c.u32(0x9D3)      # edx = design.ShipType
+    c.emit(b"\x80\xb8"); c.u32(0x9D9); c.emit(b"\x00"); c.branch(b"\x0f\x84", "native")   # FlightDeck
+    c.emit(b"\x83\xb8"); c.u32(0x9E0); c.emit(b"\x00"); c.branch(b"\x0f\x8e", "native")   # AircraftCapacity > 0
+    c.emit(b"\x80\xfa"+bytes([AV])); c.branch(b"\x0f\x84", "keep")
+    c.emit(b"\x80\xfa"+bytes([max(BBV_TYPES)])); c.branch(b"\x0f\x87", "native")
+    c.emit(b"\x83\x78\x6d\x09"); c.branch(b"\x0f\x8c", "native")                  # main calibre >= 9"
+    c.emit(b"\x51\x8b\x88"); c.u32(0x9A); c.emit(b"\x85\xc9"); c.branch(b"\x0f\x84", "native_pop")
+    c.emit(b"\x83\x79\x08\x00\x59"); c.branch(b"\x0f\x8e", "native")              # Turrets.Count > 0
+    c.mark("keep"); c.emit(b"\x8b\xc2\x5a\xc3")                                   # return design.ShipType
+    c.mark("native_pop"); c.emit(b"\x59")
+    c.mark("native"); c.emit(b"\x5a"+bytes.fromhex(site["identify_type"]["original"])); c.branch(b"\xe9", n["identify_back"])
+    code["identify_type"] = c.finish()
     del at["haa_slots"]
     blocks = [dict(name="Modern fleet: heavy AA call slots", address=slots, bytes="00"*12),
               dict(name="Modern fleet: BBV tactical callers", address=at["bbv_table"],
@@ -266,7 +316,7 @@ def build(page, info, ext, doctrine=None, drones=None):
               dict(name="Modern fleet: composite factors", address=at["factors"],
                    bytes=struct.pack("<ff", COMPOSITE_WEIGHT, COMPOSITE_COST).hex())]
     room = dict(asw=0x100, composite=0x80, usv_name=0x80, usv_design=0x80, quiet=0x80, nuclear=0x100, is_carrier=0x80,
-                haa=0xE0)
+                is_campaign_carrier=0x100, identify_type=0x80, haa=0xE0)
     for name, body in code.items():
         if not name.startswith("text_") and len(body) > room.get(name, 0x40):
             raise ValueError("Modern fleet code exceeds its reservation: "+name)

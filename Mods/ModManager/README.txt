@@ -13,13 +13,15 @@ INSTALL
 
 USE
 - Close the game, then double-click a mod to turn it on or off. Frigate Type needs Expanded Timeline on first.
-- Click Launch to start the game with the mods (it starts Steam first when you have it). The manager stays on top while the mods
-  load (about 10 seconds): don't start or load a campaign until it says "Mods loaded".
-- Always start the game with Launch while mods are on: starting it from Steam leaves out the mods' game changes.
+- Click Launch to start the game with the mods (it starts Steam first when you have it). The manager stays on top while
+  the mods load (typically a few seconds via the unified cached startup host; if RTW3Loader is installed, the launcher
+  waits for it to initialize first). Don't start or load a campaign until it says "Mods loaded".
+- Always start the game with Launch while mods are on: starting it from Steam leaves out the mods' runtime changes.
 - Most mods are experimental. Play them in a separate test campaign and keep copies of saves you care about.
 - Select a mod to read what it does.
-- Add mod adds a mod from a ZIP, a folder or game files (for example your own ResearchAreas3.dat). Loose game files
-  go where the game keeps them; a file another mod also has replaces that mod's copy while both are on. Remove mod
+- Add mod adds a mod from a ZIP, a folder or game files (for example your own ResearchAreas3.dat). You can also drop a
+  mod folder directly into Mods\Library\ and refresh: external folders are auto-discovered. Third-party RTW3Loader DLL
+  packages (version.dll, RTW3Loader\mods\*.dll) require explicit one-time approval before they can be enabled. Remove mod
   takes an added mod out again.
 
 UPDATES

@@ -35,5 +35,13 @@ class ExportTests(unittest.TestCase):
              self.assertRaisesRegex(ValueError, "personal data"):
             export.files()
 
+    def test_nuke_console_art_exported_and_local_dll_expansions_excluded(self):
+        exported = export.files()
+        bmps = [name for name in exported if name.startswith("Mods/CampaignOverhaul/nuke_console/") and name.endswith(".bmp")]
+        self.assertTrue(bmps, "nuke_console/*.bmp must be exported so a source clone can run build_beta_release.py")
+        for excluded in ("Mods/Library/naval-gunnery-mod/", "Mods/Library/naval-gunnery-2030/"):
+            self.assertFalse(any(name.startswith(excluded) for name in exported),
+                             f"{excluded} must not be exported to public source")
+
 
 if __name__ == "__main__": unittest.main()
