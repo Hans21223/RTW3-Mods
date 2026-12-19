@@ -52,6 +52,19 @@ class ASWTests(unittest.TestCase):
         self.assertEqual(self.asw({vls}, mounts=((5, 4),)), 3)                      # a launcher, not a VLS bank
         self.assertEqual(self.asw({torpedo, vls}, kind=0, mounts=((0, 2), (5, 32))), 3)   # battleships unchanged
 
+    def test_slow_escort_gets_full_modern_asw_after_20kt_speed_penalty(self):
+        # Execute from 0x813ED5 (before vanilla's < 20 kt 0.8x speed penalty at 0x813EFD: (esi * 4) / 5) to 0x813F87:
+        # base 10 -> 0.8x = 8, then modern_navy's 0x813F81 hook adds full +2 (2331) and +2 (2211) -> 12 (not cut by 0.8x).
+        torpedo, vls = tree.ASW_TORPEDOES, tree.VL_ASW
+        for speed, owned, expected in ((18, set(), 8), (18, {torpedo}, 10), (18, {torpedo, vls}, 12),
+                                       (20, set(), 10), (20, {torpedo}, 12)):
+            w = World(owned); w.vm.mem_write(SHIP, bytes(0xC00)); w.put(SHIP+0x9D3, 15, 1); w.put(SHIP+0x38, speed)
+            w.put(SHIP+0x9E, LIST); w.put(LIST+4, ITEMS); w.put(LIST+8, 2)
+            for i, (mtype, tubes) in enumerate(((0, 2), (5, 32))):
+                m = MOUNTS+i*0x40; w.put(ITEMS+4*i, m); w.put(m+0xE, mtype, 1); w.put(m+4, tubes)
+            execute(w, 0x813ED5, 0x813F87, EBX=SHIP, EDI=NATION, ESI=10)
+            self.assertEqual(w.reg("ESI"), expected, (speed, owned))
+
 
     def test_hybrid_electric_drive_runs_quiet_for_asw(self):
         hybrid, year, bonus = tree.HYBRID

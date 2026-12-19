@@ -31,7 +31,7 @@ from hull_rules import patch
 
 BASE = 0x301000
 WINDOWS = (
-    (0x813ED5, 0x28, "baa40aa57553cfe9f0b98167d6baad38819a06545b3be22897de42a045f20e6f"),   # ASW value epilogue
+    (0x813F70, 0x1E, "0e7b7fda95d26ea3ccea312610bc717cb6d6f5ecab900b90a3502a2b7bba3c26"),   # ASW value post-speed clamp
     (0x939660, 0x40, "00116f1f91561181e3de3c72315a2c4929177acfd57cb0cf843e97a25eb47df3"),   # aluminium weight
     (0x93A3A0, 0x30, "b3de81d53ab7b40bf8d1625032dae06e675905f038cdcae5d1267bcc07e38cb7"),   # aluminium cost
     (0x913087, 0x10, "d4f48d77c801e52c07cacfc6b6b6b5b473645734d891015e53209a0da5132952"),   # aluminium in battle
@@ -60,10 +60,10 @@ BBV_TACTICAL = (0x866BEE, 0x868D63, 0x868FA0, 0x86C36B, 0x86CE8C, 0x86D0C3, 0x86
                 0x92B3A7, 0x92B425, 0x92B4BE, 0x92B5E4, 0x92B88B, 0x92B909, 0x6B011F, 0x6B01C2, 0x6BB7D6, 0x6C536C)
 BBV_TYPES = (0, 1)   # BB, BC
 AV = 8               # an AV with a flight deck is a hybrid too (VTOL fighters, modern_carrier)
-NATIVE = dict(asw_back=0x813EDC, weight_factor=0x93973C, cost_factor=0x93A67C, nuclear_back=0x90991F,
+NATIVE = dict(asw_back=0x813F87, weight_factor=0x93973C, cost_factor=0x93A67C, nuclear_back=0x90991F,
               type_back=0x95160A, reader_back=0x951B1E, reader_found=0x951B36, equal=0x30C7CC,
               identify_back=0x94658E)
-SITES = (("asw", 0x813ED5, 7), ("weight", 0x93967D, 6), ("cost", 0x93A3BB, 6), ("fire1", 0x913087, 7),
+SITES = (("asw", 0x813F81, 6), ("weight", 0x93967D, 6), ("cost", 0x93A3BB, 6), ("fire1", 0x913087, 7),
          ("fire2", 0x9132C7, 7), ("fire3", 0x9134FB, 7), ("fire4", 0x91363D, 7), ("fire5", 0x9137EE, 7),
          ("usv_name", 0x6C1AA2, 5), ("usv_design", 0x6C1AC1, 5), ("nuclear", 0x90991A, 5), ("type_name", 0x951605, 5),
          ("type_reader", 0x951B18, 6), ("is_carrier", 0x950090, 7), ("is_campaign_carrier", 0x82A5B4, 7),
