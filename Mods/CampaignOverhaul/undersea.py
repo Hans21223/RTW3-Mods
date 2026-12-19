@@ -109,7 +109,7 @@ def build(page, info, combat_page, ext, side_nation, is_kind, sonar=None):
     str_base = page - 0x9000 + 0x400   # +0x12400 relative to modern_research page (0xC00 free bytes)
     at = dict(homing=page, att=page+OFFSETS["att"], sub_launch=page+0x300, submarines=page+0x380, era=page+0x390, move=page+0x400,
               targets=page+0x800, engaged=page+0xA00, engaged_cursor=page+0xC00, last_minute=page+0xC04,
-              elapsed=page+0xC08, era_hear=page+0xC0C, era_speed=page+0xC10, draw_flag=page+0xC14, frame_draw=page+0xC18, text=page+0xC40,
+              elapsed=page+0xC08, era_hear=page+0xC0C, era_speed=page+0xC10, draw_flag=page+0xC14, frame_draw=page+0x240, text=page+0xC40,
               sub_draw_head=page+0xCC8, sub_draw_tail=page+0xCE4, seen=page+0x780, detected=page+0xD00,
               asw_log=page+0xF00, asw_kill=page+0xF70, asw_evade=page+0xFB0)
     torpedoes, cursor = combat_page+combat.TORPEDOES, combat_page+combat.CURSOR
@@ -285,11 +285,20 @@ def build(page, info, combat_page, ext, side_nation, is_kind, sonar=None):
     c.emit(bytes.fromhex(SITES[5][2])); c.branch(b"\xe9", n["sub_draw_tail_cont"])
     code["sub_draw_tail"] = c.finish()
 
+    # Guard DrawSubmarines against pre-Show calls (e.g. CreateRandomBattle -> 0x892F8C -> 0x893AE7 before frmBattle is
+    # visible, when Map1.Canvas.FHandle == 0 would raise "Canvas does not allow drawing") and empty submarine lists.
     c = Code(at["frame_draw"])
     c.branch(b"\xe8", n["draw_dynamic"])
+    c.emit(b"\x80\x7b\x69\x00"); c.branch(b"\x0f\x84", "skip")                        # frmBattle.FVisible != 0
+    c.emit(b"\x8b\x83"); c.u32(0x498); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", "skip")   # Map1 != nil
+    c.emit(b"\x8b\x80"); c.u32(0x2E4); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", "skip")   # Map1.Canvas != nil
+    c.emit(b"\x83\x78\x38\x00"); c.branch(b"\x0f\x84", "skip")                        # Canvas.FHandle != 0
+    c.emit(b"\xa1"); c.u32(n["submarines"]); c.emit(b"\x8b\x00\x85\xc0"); c.branch(b"\x0f\x84", "skip")
+    c.emit(b"\x83\x78\x08\x00"); c.branch(b"\x0f\x8e", "skip")                        # Submarines.Count > 0
     c.emit(b"\xc6\x05"); c.u32(at["draw_flag"]); c.emit(b"\x01\x8b\xc3\xb2\x01")
     c.branch(b"\xe8", n["draw_subs"])
-    c.emit(b"\xc6\x05"); c.u32(at["draw_flag"]); c.emit(b"\x00\xc3")
+    c.emit(b"\xc6\x05"); c.u32(at["draw_flag"]); c.emit(b"\x00")
+    c.mark("skip"); c.emit(b"\xc3")
     code["frame_draw"] = c.finish()
 
     # Pack ASW feedback UTF-16 literals into str_base (+0x12400) before emitting the ASW log helper.
@@ -335,7 +344,7 @@ def build(page, info, combat_page, ext, side_nation, is_kind, sonar=None):
     code["asw_evade"] = c.finish()
 
     room = dict(homing=0x80, att=0x200, sub_launch=0x80, submarines=0x10, era=0x70, move=0x200, seen=0x40, detected=0x200,
-                frame_draw=0x28, sub_draw_head=0x1C, sub_draw_tail=0x1C, asw_log=0x70, asw_kill=0x40, asw_evade=0x40)
+                frame_draw=0x80, sub_draw_head=0x1C, sub_draw_tail=0x1C, asw_log=0x70, asw_kill=0x40, asw_evade=0x40)
     blocks = []
     for name, body in code.items():
         if len(body) > room[name]: raise ValueError(f"Undersea code exceeds its reservation: {name} ({len(body):#x})")

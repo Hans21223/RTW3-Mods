@@ -251,13 +251,30 @@ class SubmarineDrawTests(unittest.TestCase):
         self.assertEqual(world.reg("EDX"), 0x12345678)
 
     def test_dynamic_frame_draw_runs_native_dynamic_then_submarines_only(self):
-        world = World()
-        flag = self.draw_flag(world)
-        world.stubs[N["draw_dynamic"]] = lambda: (world.note("dynamic", world.reg("EAX"), world.get(flag, 1)), 0)[1]
-        world.stubs[N["draw_subs"]] = lambda: (world.note("subs", world.reg("EAX"), world.reg("EDX") & 0xFF, world.get(flag, 1)), 0)[1]
-        self.assertTrue(world.run(0x893AE5, 0x893AEC, EBX=FORM, EBP=FRAME))
+        MAP1, CANVAS, SUB_SLOT, SUB_LIST = DATA+0xF300, DATA+0xF600, DATA+0xF700, DATA+0xF720
+        def run_frame(visible=1, has_map=1, has_canvas=1, handle=0x1234, sub_count=1):
+            w = World()
+            flag = self.draw_flag(w)
+            w.vm.mem_write(FORM, bytes(0x500)); w.put(FORM+0x69, visible, 1)
+            w.put(FORM+0x498, MAP1 if has_map else 0)
+            w.vm.mem_write(MAP1, bytes(0x300)); w.put(MAP1+0x2E4, CANVAS if has_canvas else 0)
+            w.vm.mem_write(CANVAS, bytes(0x50)); w.put(CANVAS+0x38, handle)
+            w.put(N["submarines"], SUB_SLOT); w.put(SUB_SLOT, SUB_LIST if sub_count >= 0 else 0)
+            w.put(SUB_LIST+8, max(0, sub_count))
+            w.stubs[N["draw_dynamic"]] = lambda: (w.note("dynamic", w.reg("EAX"), w.get(flag, 1)), 0)[1]
+            w.stubs[N["draw_subs"]] = lambda: (w.note("subs", w.reg("EAX"), w.reg("EDX") & 0xFF, w.get(flag, 1)), 0)[1]
+            self.assertTrue(w.run(0x893AE5, 0x893AEC, EBX=FORM, EBP=FRAME))
+            return w, flag
+
+        # Valid visible form + valid Canvas.FHandle + Submarines.Count > 0: calls draw_subs with draw_flag=1, then resets 0
+        world, flag = run_frame()
         self.assertEqual(world.log, [("dynamic", FORM, 0), ("subs", FORM, 1, 1)])
         self.assertEqual(world.get(flag, 1), 0)
+        # Pre-Show (FVisible==0), invalid Canvas.FHandle==0, missing Map1/Canvas, or 0 submarines: skips draw_subs cleanly
+        for opts in (dict(visible=0), dict(handle=0), dict(has_map=0), dict(has_canvas=0), dict(sub_count=0), dict(sub_count=-1)):
+            w, fl = run_frame(**opts)
+            self.assertEqual(w.log, [("dynamic", FORM, 0)], opts)
+            self.assertEqual(w.get(fl, 1), 0, opts)
         world.put(flag, 1, 1)
         world.put(N["submarines"], 0xCAFEBABE)
         self.assertTrue(world.run(0x8B09E5, N["sub_draw_loop"], EBX=FORM, EBP=FRAME))
