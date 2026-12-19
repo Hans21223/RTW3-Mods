@@ -36,7 +36,7 @@ import weekly_runtime as rt
 from hull_rules import patch
 
 REPORT = Path(__file__).with_name("super_superfiring_report.json")
-ADAPTER_VERSION = 6
+ADAPTER_VERSION = 7
 ALLOC_SIZE = 0x3000
 BASE = 0x301000
 LETTERS = {"B": ("A", "Forward super-superfiring"), "X": ("Y", "Aft super-superfiring")}   # copy: (spacing from, name)
@@ -257,9 +257,50 @@ def place_thunk(address, info, back):
     return c.finish()
 
 
+def rank_by_distance(c, info, letter, is_missile):
+    """EDX := 0-based rank (0=B/X, 1=BB/XX, 2=BBB/XXX) of EBX across both Turrets (+0x9A) and
+    TorpedomountList (+0x9E), ordered by LocationDistance descending (bow/stern -> midships), with
+    tie-break: guns before missiles, and earlier list index within the same list. Preserves EBX, EBP."""
+    tag = f"{letter}_{int(is_missile)}"
+    my_dist_off = MOUNT_DISTANCE if is_missile else DISTANCE
+    c.emit(b"\x6a\x00")                                                # [esp+8] = seen_self = 0
+    c.emit(b"\xff\x73" + bytes([my_dist_off]))                         # [esp+4] = my_dist
+    c.emit(b"\xa1"); c.u32(info["designer"]); c.emit(b"\x8b\x00\x8b\x80"); c.u32(DESIGN)
+    c.emit(b"\x50\x33\xd2")                                            # [esp+0] = design; EDX = 0
+    passes = ((TURRETS, DISTANCE, "ge"), (TORPS, MOUNT_DISTANCE, "self")) if is_missile else (
+             (TURRETS, DISTANCE, "self"), (TORPS, MOUNT_DISTANCE, "gt"))
+    for idx, (list_off, dist_off, mode) in enumerate(passes):
+        loop_lbl, end_lbl = f"rk_{tag}_{idx}", f"rke_{tag}_{idx}"
+        chk_lbl, inc_lbl = f"rkc_{tag}_{idx}", f"rki_{tag}_{idx}"
+        c.emit(b"\x8b\x04\x24\x8b\x80"); c.u32(list_off)
+        c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", end_lbl)
+        c.emit(b"\x8b\x48\x08\x8b\x70\x04\x33\xff")                    # ECX=count, ESI=items, EDI=0
+        c.mark(loop_lbl)
+        c.emit(b"\x3b\xf9"); c.branch(b"\x0f\x8d", end_lbl)
+        c.emit(b"\x8b\x04\xbe\x47")                                    # EAX = items[EDI++]
+        if mode == "self":
+            c.emit(b"\x3b\xc3"); c.branch(b"\x0f\x85", chk_lbl)
+            c.emit(b"\xc7\x44\x24\x08\x01\x00\x00\x00"); c.branch(b"\xe9", loop_lbl)
+            c.mark(chk_lbl)
+        c.emit(b"\x66\x83\x78" + bytes([CODE, ord(letter)])); c.branch(b"\x0f\x85", loop_lbl)
+        c.emit(b"\x8b\x40" + bytes([dist_off]) + b"\x3b\x44\x24\x04")  # cmp other_dist, my_dist
+        if mode == "gt":
+            c.branch(b"\x0f\x8e", loop_lbl)
+        elif mode == "ge":
+            c.branch(b"\x0f\x8c", loop_lbl)
+        else:
+            c.branch(b"\x0f\x8f", inc_lbl)
+            c.branch(b"\x0f\x8c", loop_lbl)
+            c.emit(b"\x83\x7c\x24\x08\x00"); c.branch(b"\x0f\x85", loop_lbl)
+            c.mark(inc_lbl)
+        c.emit(b"\x42"); c.branch(b"\xe9", loop_lbl)
+        c.mark(end_lbl)
+    c.emit(b"\x83\xc4\x0c")                                            # add esp, 12
+
+
 def label_thunk(address, info, texts):
     """Replaces the main gun list's name call (EAX letter, EDX name variable, EBX turret; the letter's text pushed
-    at [ESP+4] for the caption): the second and third B or X in list order read BB/BBB, XX/XXX."""
+    at [ESP+4] for the caption): ranks B/X by LocationDistance across guns and missiles."""
     from campaign_security import Code
     c = Code(address)
     c.branch(b"\xe8", info["name"]); c.emit(b"\x60\x0f\xb7\x4b"+bytes([CODE]))
@@ -268,7 +309,7 @@ def label_thunk(address, info, texts):
     c.branch(b"\xe9", "done")
     for letter in LETTERS:
         c.mark("rank_"+letter)
-        count_turrets(c, info, letter, stop_at=b"\xc3", include_torps=True, stop_in_torps=False)
+        rank_by_distance(c, info, letter, is_missile=False)
         c.emit(b"\x83\xfa\x01"); c.branch(b"\x0f\x8c", "done")
         c.emit(b"\xb8"); c.u32(texts[("label", letter, 2)]); c.branch(b"\x0f\x84", "second_"+letter)
         c.emit(b"\xb8"); c.u32(texts[("label", letter, 3)])
@@ -721,7 +762,7 @@ def missile_label_thunk(address, info, texts):
     c.branch(b"\xe9", "done")
     for letter in LETTERS:
         c.mark("rank_"+letter)
-        count_turrets(c, info, letter, stop_at=b"\xc3", include_torps=True, stop_in_torps=True)
+        rank_by_distance(c, info, letter, is_missile=True)
         c.emit(b"\x83\xfa\x01"); c.branch(b"\x0f\x8c", "done")
         c.emit(b"\xb8"); c.u32(texts[("label", letter, 2)]); c.branch(b"\x0f\x84", "second_"+letter)
         c.emit(b"\xb8"); c.u32(texts[("label", letter, 3)])
@@ -739,7 +780,7 @@ def build(allocation, info):
         list_B=allocation+0x500,
         list_X=allocation+0x680,
         place=allocation+0x800,
-        label=allocation+0x900,
+        label=allocation+0x2100,
         weight=allocation+0xB00,
         crowd=allocation+0xD00,
         topside_load=allocation+0xE00,
@@ -748,7 +789,7 @@ def build(allocation, info):
         rebuild_edi=allocation+0x1E00,
         rebuild_esi=allocation+0x1F00,
         place_m=allocation+0x2000,
-        label_m=allocation+0x2100,
+        label_m=allocation+0x2400,
     )
     code = dict(
         list_B=list_thunk(at["list_B"], info, "B", texts),
@@ -766,9 +807,9 @@ def build(allocation, info):
         label_m=missile_label_thunk(at["label_m"], info, texts),
     )
     room = dict(
-        list_B=0x180, list_X=0x180, place=0x100, label=0x200, weight=0x200,
+        list_B=0x180, list_X=0x180, place=0x100, label=0x300, weight=0x200,
         crowd=0x100, topside_load=0x300, topside_cap=0x200, ai_adopt=0xB00,
-        rebuild_edi=0x100, rebuild_esi=0x100, place_m=0x100, label_m=0x200,
+        rebuild_edi=0x100, rebuild_esi=0x100, place_m=0x100, label_m=0x300,
     )
     if len(data) > 0x500 or any(len(code[k]) > room[k] for k in code):
         raise ValueError("Super-superfiring code exceeds its reservation.")

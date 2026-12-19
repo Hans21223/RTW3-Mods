@@ -52,8 +52,11 @@ MAGIC = {name: 0x50444E30+index for index, name in enumerate(
 CONTROLS = ("searam", "gun_missile", "spare", "ram", "att")   # each: sync, create, its label's create, change
 CONTROL_ROOM = dict(sync=0x100, create=0xB0, label=0x80, change=0xE0)
 TOPSIDE_SITE, TOPSIDE_ORIGINAL = 0x94B6B7, "8b45fce8d90d0000"   # mov eax,[ebp-4]; call GetTopsidePoints
+SUPER_TOPSIDE_SITE, SUPER_TOPSIDE_ORIGINAL = 0x94A41C, "833e000f8eb2000000"   # cmp dword [esi],0; jle +0xB2
 WINDOW = (0x94B6B7, 0x17, "59fbf83f629df24900a573132b29bb284cb9f4b6ee33672c679591afc6090d9f")   # to the flag store
-NATIVE = dict(topside_points=0x94C498, topside_back=0x94B6BF, cat3=0x30C694)
+SUPER_TOPSIDE_WINDOW = (0x94A41C, 0x18, "0af07027f7acc61cbe5afdf1884690c4c6b195f85b53d2ae52d45c9e5a208e01")
+NATIVE = dict(topside_points=0x94C498, topside_back=0x94B6BF, cat3=0x30C694,
+              super_topside_pos=0x94A425, super_topside_le=0x94A4D7)
 S, G = MOUNTS["searam"], MOUNTS["gun_missile"]
 TEXT = dict(
     searam_caption="SeaRAM",
@@ -101,11 +104,17 @@ def discover(blob, base, normalized):
     at, size, digest = WINDOW
     if hashlib.sha256(normalized[at-BASE:at-BASE+size]).hexdigest() != digest:
         raise ValueError("Point defence refuses changed native code in GetTopsideLoad.")
+    sat, ssize, sdigest = SUPER_TOPSIDE_WINDOW
+    if hashlib.sha256(normalized[sat-BASE:sat-BASE+ssize]).hexdigest() != sdigest:
+        raise ValueError("Point defence refuses changed native code in GetTopsideLoad mount scorer.")
     delta = base-BASE
     if blob[TOPSIDE_SITE-BASE:TOPSIDE_SITE-BASE+8].hex() != TOPSIDE_ORIGINAL:
         raise ValueError("Unsupported topside load code.")
+    if blob[SUPER_TOPSIDE_SITE-BASE:SUPER_TOPSIDE_SITE-BASE+9].hex() != SUPER_TOPSIDE_ORIGINAL:
+        raise ValueError("Unsupported mount topside load code.")
     info = {k: v+delta for k, v in NATIVE.items()}
     info["topside"] = TOPSIDE_SITE+delta
+    info["super_topside"] = SUPER_TOPSIDE_SITE+delta
     return info
 
 
@@ -115,11 +124,12 @@ def build(page, info, railgun_info, railgun_page, ext):
     from campaign_security import Code   # imported late: campaign_security imports modern_research
     from hull_rules import patch
     import modern_combat as combat
+    import modern_extension as extension
     import modern_railgun as railgun
     n, r, F, V = info, railgun_info, railgun.FORM, railgun.VCL
     at = addresses(page)
     at.update(attempt_sam=page+0x280, attempt_gun=page+0x2C0, topside=page+0x400, readout=page+0x580,
-              create_readout=page+0x800, find=railgun_page+railgun.FIND, scale=railgun_page+railgun.SCALE,
+              create_readout=page+0x800, super_topside=page+0x880, find=railgun_page+railgun.FIND, scale=railgun_page+railgun.SCALE,
               laser_layer=railgun_page+railgun.LASER_LAYER, sam_stands=railgun_page+railgun.SAM_STANDS,
               gun_stands=railgun_page+railgun.GUN_STANDS)
     base, R = page+0x1000, CONTROL_ROOM
@@ -237,6 +247,19 @@ def build(page, info, railgun_info, railgun_page, ext):
     c.emit(b"\x8b\x95\x8c\xfe\xff\xff\x8b\x45\xf0\x8b\x08\xff\x51\x3c")
     c.mark("native"); c.emit(b"\x8b\x45\xfc"); c.branch(b"\xe8", n["topside_points"]); c.branch(b"\xe9", n["topside_back"])
     code["topside"] = c.finish()
+
+    # GetTopsideLoad per-mount convergence (0x94A41C, reached by BOTH native box launchers and vls_cells.py's topside
+    # thunk): [ebx] mount, [esi] computed mount topside, [ebp+8] outer GetTopsideLoad frame ([-4] design).
+    # When SUPER_HEAVY_BIT is set on the design and mount is a Heavy SSM (MountType == 4), double [esi] so both native
+    # box launchers (2x exact native topside) and VLS banks (2 * ceil(cells/8)) pay doubled topside load.
+    c = Code(at["super_topside"])
+    c.emit(b"\x83\x3e\x00"); c.branch(b"\x0f\x8e", n["super_topside_le"])
+    c.emit(b"\x50\x52\x8b\x03\x80\x78\x0e"+bytes([railgun.HEAVY_SSM_MOUNT])); c.branch(b"\x0f\x85", "keep")
+    c.emit(b"\x8b\x45\x08\x8b\x40\xfc"); c.branch(b"\xe8", ext); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", "keep")
+    c.emit(b"\xf7\x00"); c.u32(extension.SUPER_HEAVY_BIT); c.branch(b"\x0f\x84", "keep")
+    c.emit(b"\x8b\x06\x01\x06")
+    c.mark("keep"); c.emit(b"\x5a\x58"); c.branch(b"\xe9", n["super_topside_pos"])
+    code["super_topside"] = c.finish()
 
     # ram_sam(ESI ship) -> AL 1 when the SAM fired (modern_defence notes its kind) is light and the ship has RAM.
     c = Code(at["ram_sam"]); c.emit(b"\x83\x3d"); c.u32(at["ram_kind"]); c.emit(bytes([LIGHT_SAM])); c.branch(b"\x0f\x85", "no")
@@ -403,7 +426,7 @@ def build(page, info, railgun_info, railgun_page, ext):
     code["create_readout"] = c.finish()
 
     limits = dict(layer=0x280, attempt_sam=0x40, attempt_gun=0x40, weight=0x100, topside=0xC0, ram_sam=0x40, sync=0x40,
-                  readout=0x280, create_readout=0x80)
+                  readout=0x280, create_readout=0x80, super_topside=0x60)
     for name in CONTROLS:
         limits.update({name+"_sync": R["sync"], "create_"+name: R["create"], "create_"+name+"_label": R["label"],
                        name+"_change": R["change"]})
@@ -413,5 +436,7 @@ def build(page, info, railgun_info, railgun_page, ext):
     blocks.append(dict(name="Point defence: channel", address=chan, bytes="00000000"))
     blocks.append(dict(name="Point defence: ram_kind", address=at["ram_kind"], bytes="00000000"))
     plans = [patch("Point defence: topside", n["topside"], bytes.fromhex(TOPSIDE_ORIGINAL),
-                   b"\xe9"+struct.pack("<i", at["topside"]-n["topside"]-5)+b"\x90"*3)]
+                   b"\xe9"+struct.pack("<i", at["topside"]-n["topside"]-5)+b"\x90"*3),
+             patch("Point defence: super_heavy_topside", n["super_topside"], bytes.fromhex(SUPER_TOPSIDE_ORIGINAL),
+                   b"\xe9"+struct.pack("<i", at["super_topside"]-n["super_topside"]-5)+b"\x90"*4)]
     return blocks, plans

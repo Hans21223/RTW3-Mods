@@ -73,6 +73,9 @@ WINDOWS = (
     (0x9648c2,0x48,"e3670c8c9d07f27e2a640b38e71b3eb1dd852d05efa510aae08335f6fa00eab7"),
     (0x964a2a,0x58,"ead8415118ebcf84c0ad9b098c4b6029ea12f73eae4b2e8e773c6bb82e295b16"),
     (0x964d6b,0x58,"37d941556d2edcc4e8a09e8172f94d422f5ba737ce3acda230b0c61ca5364a3b"),
+    # SetCourse nearest-friendly-port call (0x84818c) and epilogue (0x872a00) for detached-ship AI.
+    (0x86c6a0,0x20,"559c90f618636c8a6b56916d914c299f06f3b5d0e3ea287189d60fa81c9edea4"),
+    (0x8729f0,0x18,"630bdf2c196917081a99d8357163161dab55ce34ce862f50db38273edf142200"),
 )
 
 
@@ -172,6 +175,8 @@ def discover(blob, base, settings=None):
                 stance_calls=stance_calls, dispatcher=actual(0x89108c), closest_enemy=actual(0x910c6c),
                 true_bearing_ship=rt.method_address(blob,base,"GetTrueBearingToShip"),
                 course_site=actual(0x921844), course_hold=actual(0x92184a), course_other=actual(0x92185d),
+                detach_epilogue=actual(0x872a00), detach_epilogue_original=raw(0x872a00,7).hex(),
+                nearest_port=actual(0x84818c),
                 withdraw_site=actual(0x87f06f), withdraw_original=raw(0x87f06f,13).hex(), withdraw_exit=actual(0x87f07c),
                 frustrated=frustrated, missile=missile_range.discover(blob,base), wind=wind,
                 capital_blind_memory_pursuit=False,
@@ -356,6 +361,100 @@ def reattach_thunk(address, state, info):
     return c.finish()
 
 
+# Detached single-ship AI: flooding speed cap and nearest-friendly-port routing with heading-commit hysteresis.
+DETACH_FLOOD_PCT = 30          # (max_flot - cur_flot) * 100 / max_flot > 30% -> cap ordered speed
+DETACH_PORT_DAMAGE_PCT = 40    # ship_damage > 40% (or flooding > 30%) -> route toward nearest friendly port
+DETACH_CLOSE_ENEMY_YDS = 12000 # yield to native evade/disengage when an enemy is closer than this
+DETACH_COMMIT_MINUTES = 12     # hold committed port heading for this many battle minutes
+DETACH_SLOTS = 64              # 16 bytes/slot in port-commit table (div, minute, course, pad) -> 1024 bytes
+
+
+def detach_ai_thunk(address, state, info, table):
+    """SetCourse epilogue (0x872A00, 7B): [EBP-8] = TfrmBattle, [EBP-0Ch] = TDivision.
+
+    For a detached single-ship AI-controlled division (ships.count == 1, AI [div+30h] != 0,
+    detached/disengaging [div+4Dh] != 0 or [div+2Fh] == 6, NOT jammed rudder [ship+B35h] == 0,
+    afloat [ship+A9Fh] == 0):
+    1. When flotation damage > 30% (using [ship+B06h] max and [ship+B0Ah] current), cap
+       [div+9] (ordered speed) to min(ordered, 12, max(8, max_speed // 2)).
+    2. When flooding > 30% or ship_damage > 40% and closest enemy >= 12,000 yd, route toward
+       the nearest friendly port (0x84818c + clear_course 0x925ca0 + SetNewCourse) and hold
+       that heading for DETACH_COMMIT_MINUTES (12 min) via `table` so it does not spin.
+    """
+    c = Code(address)
+    # Preserve flags & all regs; [esp+0..20] scratch (0:bearing, 4:form, 8:div, 12:ship, 16:flood_pct, 20:slot)
+    c.emit(b"\x9c\x60\x83\xec\x18")
+    c.emit(b"\x8b\x45\xf8\x8b\x5d\xf4\x85\xdb"); c.branch(b"\x0f\x84", "done")   # eax=form, ebx=div
+    c.emit(b"\x89\x44\x24\x04\x89\x5c\x24\x08")
+    c.emit(b"\x80\x7b\x30\x00"); c.branch(b"\x0f\x84", "done")                   # AI-controlled only
+    c.emit(b"\x80\x7b\x4d\x00"); c.branch(b"\x0f\x85", "is_det")                 # detached flag
+    c.emit(b"\x80\x7b\x2f\x06"); c.branch(b"\x0f\x85", "done")                   # or DISENGAGE stance
+    c.mark("is_det")
+    c.emit(b"\x8b\x4b\x0d\x85\xc9"); c.branch(b"\x0f\x84", "done")               # div.ships TList
+    c.emit(b"\x83\x79\x08\x01"); c.branch(b"\x0f\x85", "done")                   # single-ship only
+    c.emit(b"\x8b\xc3"); c.branch(b"\xe8", info["flagship"])                     # eax = flagship
+    c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", "done")
+    c.emit(b"\x8b\xf0\x89\x74\x24\x0c")                                          # esi = ship
+    c.emit(b"\x80\xbe"); c.u32(info["sunk_field"]); c.emit(b"\x00"); c.branch(b"\x0f\x85", "done")
+    c.emit(b"\x83\xbe"); c.u32(0xB35); c.emit(b"\x00"); c.branch(b"\x0f\x85", "done")  # jammed rudder: skip
+    # Compute flotation damage % = (max - cur) * 100 / max (0 if max <= 0 or cur >= max).
+    c.emit(b"\xc7\x44\x24\x10\x00\x00\x00\x00")
+    c.emit(b"\x8b\x8e"); c.u32(0xB06); c.emit(b"\x85\xc9"); c.branch(b"\x0f\x8e", "chk_port")
+    c.emit(b"\x8b\xc1\x2b\x86"); c.u32(0xB0A); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x8e", "chk_port")
+    c.emit(b"\x6b\xc0\x64\x99\xf7\xf9\x89\x44\x24\x10")                          # flood_pct -> [esp+16]
+    c.emit(b"\x83\xf8" + bytes([DETACH_FLOOD_PCT])); c.branch(b"\x0f\x8e", "chk_port")
+    # 1. Safe speed cap: cap = min(12, max(8, max_speed // 2))
+    c.emit(b"\x8b\xc6"); c.branch(b"\xe8", info["max_speed"])                    # eax = max_speed
+    c.emit(b"\xd1\xf8\x83\xf8\x08"); c.branch(b"\x0f\x8d", "spd_ge8")
+    c.emit(b"\xb8\x08\x00\x00\x00")
+    c.mark("spd_ge8")
+    c.emit(b"\x83\xf8\x0c"); c.branch(b"\x0f\x8e", "spd_le12")
+    c.emit(b"\xb8\x0c\x00\x00\x00")
+    c.mark("spd_le12")
+    c.emit(b"\x39\x43\x09"); c.branch(b"\x0f\x8e", "chk_port")                   # ordered <= cap?
+    c.emit(b"\x89\x43\x09\xff\x05"); c.u32(state + 52)                           # div+9 := cap; counter +52
+
+    # 2. Nearest-friendly-port routing with heading-commit hysteresis
+    c.mark("chk_port")
+    c.emit(b"\x83\x7c\x24\x10" + bytes([DETACH_FLOOD_PCT])); c.branch(b"\x0f\x8f", "want_port")
+    c.emit(b"\x8b\xc6"); c.branch(b"\xe8", info["ship_damage"])
+    c.emit(b"\x83\xf8" + bytes([DETACH_PORT_DAMAGE_PCT])); c.branch(b"\x0f\x8e", "done")
+    c.mark("want_port")
+    # Yield if an enemy is within DETACH_CLOSE_ENEMY_YDS (12,000 yd)
+    c.emit(b"\x8b\xc6\x33\xd2"); c.branch(b"\xe8", info["closest_enemy"])
+    c.emit(b"\x3d"); c.u32(DETACH_CLOSE_ENEMY_YDS); c.branch(b"\x0f\x8c", "done")
+    # Look up current battle minute & existing commit slot: (div, minute, course, pad)
+    c.emit(b"\xa1"); c.u32(info["minute_slot"]); c.emit(b"\x8b\x38")             # edi = now_min
+    c.emit(b"\x8b\xc3\xc1\xe8\x04\x25"); c.u32(DETACH_SLOTS - 1)
+    c.emit(b"\xc1\xe0\x04\x05"); c.u32(table); c.emit(b"\x89\x44\x24\x14")       # [esp+20] = slot ptr
+    c.emit(b"\x39\x18"); c.branch(b"\x0f\x85", "recalc_port")                    # slot.div == div?
+    c.emit(b"\x8b\xd7\x2b\x50\x04\x85\xd2"); c.branch(b"\x0f\x88", "recalc_port")
+    c.emit(b"\x83\xfa" + bytes([DETACH_COMMIT_MINUTES])); c.branch(b"\x0f\x8d", "recalc_port")
+    # Within commit window: reuse committed heading (if still clear)
+    c.emit(b"\x8b\x48\x08\x89\x0c\x24"); c.branch(b"\xe9", "apply_course")
+
+    c.mark("recalc_port")
+    c.emit(b"\x8b\x44\x24\x04\x85\xc0"); c.branch(b"\x0f\x84", "done")           # form
+    c.emit(b"\x8b\x80"); c.u32(0x498); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", "done")  # map
+    c.emit(b"\x6a\x00\x6a\x00\x8b\xd6\x33\xc9"); c.branch(b"\xe8", info["nearest_port"])   # ret 8
+    c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", "done")                           # port == nil?
+    c.emit(b"\x8d\x50\x5c\x8b\xc6"); c.branch(b"\xe8", info["bearing"])          # eax = bearing to port+5Ch
+    c.emit(b"\x89\x04\x24")
+    c.emit(b"\x8b\x4c\x24\x14\x89\x19\x89\x79\x04\x89\x41\x08")                  # save (div, now_min, bearing)
+
+    c.mark("apply_course")
+    # Coastal avoidance check via clear_course(ship, 1500, 160, &bearing)
+    c.emit(b"\x8d\x04\x24\x50\x8b\xc6\xba\xdc\x05\x00\x00\xb9\xa0\x00\x00\x00")
+    c.branch(b"\xe8", info["clear_course"])
+    c.emit(b"\x84\xc0"); c.branch(b"\x0f\x84", "done")
+    c.emit(b"\x8b\xd4\x8b\xc3"); c.branch(b"\xe8", info["set_course"])
+    c.emit(b"\xff\x05"); c.u32(state + 56)                                       # counter +56
+
+    c.mark("done")
+    c.emit(b"\x83\xc4\x18\x61\x9d" + bytes.fromhex(info["detach_epilogue_original"]))
+    return c.finish()
+
+
 def commit_thunk(address, state, info, table):
     """Replaces calls to the stance dispatcher: no HOLD/INCREASE/CLOSE flip-flop.
 
@@ -529,6 +628,9 @@ def attach(wait=30, settings=None):
             detour("Capital ships: gunnery distance and formation discipline",info["capital_site"],bytes.fromhex(info["capital_original"]),target)
             target=emit(0x3c00,reattach_thunk(allocation+0x3c00,state,info))
             detour("Detached ships: no low-fuel or straggler rejoin loop",info["reattach_site"],bytes.fromhex(info["reattach_original"]),target)
+            target=emit(0x5800,detach_ai_thunk(allocation+0x5800,state,info,allocation+0x9000))
+            detour("Detached ships: flooding speed cap and nearest-port routing",info["detach_epilogue"],
+                   bytes.fromhex(info["detach_epilogue_original"]),target)
             # The stance table at +8000 starts zeroed by VirtualAllocEx: no records.
             target=emit(0x4000,commit_thunk(allocation+0x4000,state,info,allocation+0x8000))
             for site in info["stance_calls"]:

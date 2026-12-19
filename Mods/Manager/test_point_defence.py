@@ -136,6 +136,23 @@ class WeightTests(unittest.TestCase):
             self.assertEqual((world.get(FRAME-0xC), world.reg("EAX")), (load, 99), hex(data))
             self.assertEqual([e[1] for e in world.log if e[0] == "error"], lines)
 
+    def test_super_heavy_ssm_doubles_heavy_ssm_mount_topside(self):
+        OUTER, INNER, MPTR, MOUNT, PTS = FRAME+0x200, FRAME, DATA+0x12000, DATA+0x12100, DATA+0x12200
+        cases = [
+            (extension.SUPER_HEAVY_BIT, railgun.HEAVY_SSM_MOUNT, 4, 8, pd.NATIVE["super_topside_pos"]),   # 32-cell VLS: 4 -> 8
+            (extension.SUPER_HEAVY_BIT, railgun.HEAVY_SSM_MOUNT, 18, 36, pd.NATIVE["super_topside_pos"]), # native box: 18 -> 36
+            (extension.SUPER_HEAVY_BIT, 5, 4, 4, pd.NATIVE["super_topside_pos"]),                         # medium SSM: unchanged
+            (0, railgun.HEAVY_SSM_MOUNT, 18, 18, pd.NATIVE["super_topside_pos"]),                         # no SUPER_HEAVY_BIT
+            (extension.SUPER_HEAVY_BIT, railgun.HEAVY_SSM_MOUNT, 0, 0, pd.NATIVE["super_topside_le"]),    # 0 pts -> skip
+        ]
+        for data, mtype, init_pts, exp_pts, exp_stop in cases:
+            w = World(); w.design(); w.guard(SHIP, data)
+            w.put(OUTER-4, SHIP); w.put(INNER+8, OUTER)
+            w.put(MPTR, MOUNT); w.vm.mem_write(MOUNT, bytes(0x20)); w.put(MOUNT+0xE, mtype, 1)
+            w.put(PTS, init_pts)
+            self.assertTrue(w.run(pd.SUPER_TOPSIDE_SITE, exp_stop, EBX=MPTR, ESI=PTS, EBP=INNER), (hex(data), mtype, init_pts))
+            self.assertEqual(w.get(PTS), exp_pts, (hex(data), mtype, init_pts))
+
 
 class BattleTests(unittest.TestCase):
     def world(self, data, owned=(), damage=10, radar=0, down=0, directors=0, handled=0, fired=0):

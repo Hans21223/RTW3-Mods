@@ -37,7 +37,7 @@ class SiteTests(unittest.TestCase):
     def test_all_but_identity_and_owned_reads_are_rerouted(self):
         info, image, plans = built(owned=[(0x950090, 7), (0x813ED5, 5)])
         rerouted = {address for address, _ in info["reroute"]}
-        self.assertEqual((len(rerouted), info["skipped"], len(ff.IDENTITY)), (1637-16-2, [0x813ED5, 0x950090], 16))
+        self.assertEqual((len(rerouted), info["skipped"], len(ff.IDENTITY)), (1637-48-2, [0x813ED5, 0x950090], 48))
         self.assertFalse(rerouted & set(ff.IDENTITY))
         reads = [p for p in plans if p["label"] == "Frigate type: read"]
         self.assertEqual(len(reads), len(rerouted))
@@ -120,6 +120,22 @@ class IdentityTests(unittest.TestCase):
         self.assertTrue(w.reg("EFLAGS") & 0x40)                                    # a corvette for the rules
         w.run(0x93F595, 0x93F59C, EDI=SHIP)                                        # the ShipType key: FF
         self.assertEqual(w.reg("EAX"), ff.FF)
+
+    def test_frigate_exempt_from_ke_speed_cap_and_keeps_ff_in_design_report_build_and_open_design(self):
+        w = self.world; w.vm.mem_write(SHIP, bytes(0xA00))
+        # 1. KE 24-knot max speed cap check (0x5D4935: cmp byte [ebx+9D3h], 0Ah): KE matches, FF does not.
+        w.put(SHIP+ff.TYPE, ff.KE, 1)
+        w.run(0x5D4935, 0x5D493C, EBX=SHIP)
+        self.assertTrue(w.reg("EFLAGS") & 0x40)
+        w.put(SHIP+ff.TYPE, ff.FF, 1)
+        w.run(0x5D4935, 0x5D493C, EBX=SHIP)
+        self.assertFalse(w.reg("EFLAGS") & 0x40)
+        # 2. Design report title (0x5D737E), Open design / Build screen (0x61FA9B, 0x621108, 0x624D33),
+        #    and campaign ship type copies (0x5BDCA4, 0x5BDDBF, 0x66C517) all preserve FF (15).
+        for addr, reg in ((0x5D737E, "EBX"), (0x61FA9B, "EAX"), (0x621108, "EAX"), (0x624D33, "EAX"),
+                          (0x5BDCA4, "ESI"), (0x5BDDBF, "ESI"), (0x66C517, "EAX")):
+            w.run(addr, addr+7, **{reg: SHIP})
+            self.assertEqual(w.reg("EAX"), ff.FF, hex(addr))
 
     def test_the_designer_list_gains_the_frigate_item_once_when_the_designer_opens(self):
         w = self.world; form, items, vmt, added = DATA+0x11000, DATA+0x12000, DATA+0x12100, []

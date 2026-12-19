@@ -61,7 +61,8 @@ def discover(blob, base):
     pointers = {"menu_vmt": 0x52450c, "aircraft_vmt": 0x9596b8,
                 "main_root": 0x9f7a70, "dialog_root": 0x9f6dc4,
                 "aircraft_root": 0x9f7048, "selected": 0x4bc49c,
-                "refresh": 0x62a420, "explain": 0x62ca60, "message": 0x4d7124}
+                "refresh": 0x62a420, "explain": 0x62ca60, "message": 0x4d7124,
+                "random": 0x307834}
     pointers.update({name: values[0] for name, values in AUDITED.items()})
     info = {name: value+delta for name, value in pointers.items()}
     sites = [("Aircraft native menu", 0x62c4f2, 6), ("Aircraft menu availability", 0x62c600, 9),
@@ -180,6 +181,17 @@ def prototype_hook(address, state, info):
     abs32(c, b"\x83\x3d", state+MODE); c.emit(b"\x02"); c.branch(b"\x0f\x85", "normal")
     abs32(c, b"\x3b\x35", state+SOURCE); c.branch(b"\x0f\x85", "normal")
     c.emit(b"\x60\x8b\x07\x31\xd2\xb9\x01\x00\x00\x00"); c.branch(b"\xe8", info["priorities"])
+    # Vanilla 0x96a71c has no Priority-2 (+0x216 == 6) boost for Reliability (+0x44, cap 3):
+    # guarantee +1 if double-picked (P1 == P2 == 6) and unimproved; roll 40% if only P2 == 6.
+    main_object(c, info); c.emit(bytes.fromhex("8b800432000083b81602000006")); c.branch(b"\x0f\x85", "rel_done")
+    c.emit(b"\x8b\x17\x83\x7a\x44\x03"); c.branch(b"\x0f\x8d", "rel_done")
+    c.emit(bytes.fromhex("83b81202000006")); c.branch(b"\x0f\x85", "rel_p2")
+    c.emit(b"\x8b\x42\x44\x3b\x46\x44"); c.branch(b"\x0f\x85", "rel_done")
+    c.branch(b"\xe9", "rel_inc")
+    c.mark("rel_p2"); c.emit(b"\xb8\x64\x00\x00\x00"); c.branch(b"\xe8", info["random"])
+    c.emit(b"\x83\xf8\x28"); c.branch(b"\x0f\x8d", "rel_done")
+    c.mark("rel_inc"); c.emit(b"\x8b\x17\xff\x42\x44")
+    c.mark("rel_done")
     main_object(c, info); c.emit(bytes.fromhex("8b90043200000fb68e81000000"))
     c.branch(b"\xe8", info["development"])
     abs32(c, b"\x03\x05", state+DELAY)

@@ -487,8 +487,73 @@ class BattleAITests(unittest.TestCase):
             self.assertFalse(self.frustrated(gate,mission=2,light=2))  # native mission-2 exit replayed
 
     def test_new_hooks_fit_their_reserved_space(self):
-        for code in (ai.commit_thunk(CODE,STATE,self.info,DATA),ai.bow_thunk(CODE,STATE,self.info),ai.withdraw_thunk(CODE,self.info)):
+        for code in (ai.commit_thunk(CODE,STATE,self.info,DATA),ai.bow_thunk(CODE,STATE,self.info),
+                     ai.withdraw_thunk(CODE,self.info),ai.detach_ai_thunk(CODE,STATE,self.info,DATA)):
             self.assertLessEqual(len(code),0x400)
+
+    def run_detach_ai(self, *, ai_ctrl=1, detached=1, stance=6, count=1, sunk=0, rudder_jam=0,
+                      max_flot=100, cur_flot=50, max_spd=28, ordered_spd=28, damage=50,
+                      enemy_dist=20000, minute=100, port_bearing=215, clear=1, table_vm=None, div_addr=None):
+        m = table_vm or self.vm()
+        form = DATA + 0x1000; bmap = DATA + 0x1800; div = div_addr or (DATA + 0x2000)
+        ships = DATA + 0x2400; ship = DATA + 0x3000; port = DATA + 0x3800
+        table = DATA + 0x5000; sentinel = CODE + 0xF00
+        self.put(m, form + 0x498, bmap)
+        self.put(m, div + 0x09, ordered_spd); self.put(m, div + 0x0D, ships)
+        self.put(m, div + 0x2F, stance, 1); self.put(m, div + 0x30, ai_ctrl, 1); self.put(m, div + 0x4D, detached, 1)
+        self.put(m, ships + 8, count)
+        self.put(m, ship + self.info["sunk_field"], sunk, 1); self.put(m, ship + 0xB35, rudder_jam)
+        self.put(m, ship + 0xB06, max_flot); self.put(m, ship + 0xB0A, cur_flot)
+        self.put(m, self.info["minute_slot"], DATA + 0x4800); self.put(m, DATA + 0x4800, minute)
+        # Set up SetCourse frame: [ebp-8]=form, [ebp-0xC]=div, [esp..]=saved edi,esi,ebx; [ebp]=old_ebp, [ebp+4]=sentinel
+        frame = m.reg_read(UC_X86_REG_EBP)
+        sp = frame - 0x40
+        self.put(m, frame - 8, form); self.put(m, frame - 0xC, div)
+        self.put(m, frame, frame + 0x100); self.put(m, frame + 4, sentinel)
+        self.put(m, sp, 0x11); self.put(m, sp + 4, 0x22); self.put(m, sp + 8, 0x33)
+        m.reg_write(UC_X86_REG_ESP, sp)
+        m.mem_write(CODE, ai.detach_ai_thunk(CODE, STATE, self.info, table))
+        courses = []; port_queries = [0]
+        def native(vm, address):
+            if address == self.info["flagship"]: self.ret(vm, ship)
+            elif address == self.info["max_speed"]: self.ret(vm, max_spd)
+            elif address == self.info["ship_damage"]: self.ret(vm, damage)
+            elif address == self.info["closest_enemy"]: self.ret(vm, enemy_dist)
+            elif address == self.info["nearest_port"]:
+                port_queries[0] += 1
+                self.ret(vm, port if port_bearing is not None else 0, cleanup=8)
+            elif address == self.info["bearing"]: self.ret(vm, port_bearing)
+            elif address == self.info["clear_course"]:
+                self.ret(vm, clear, cleanup=4)
+            elif address == self.info["set_course"]:
+                courses.append(self.get(vm, vm.reg_read(UC_X86_REG_EDX)))
+                self.ret(vm, 0)
+        self.assertEqual(self.execute(m, CODE, sentinel, callback=native), sentinel)
+        self.assertEqual((m.reg_read(UC_X86_REG_EDI), m.reg_read(UC_X86_REG_ESI), m.reg_read(UC_X86_REG_EBX)), (0x11, 0x22, 0x33))
+        return self.get(m, div + 0x09), courses, port_queries[0], m
+
+    def test_detach_ship_ai_flooding_speed_cap_and_port_routing(self):
+        # 1. Heavy flooding (50% > 30%) caps ordered speed 28 -> 12 kt and routes to nearest port (215 deg).
+        spd, courses, pq, m = self.run_detach_ai(cur_flot=50, max_flot=100, max_spd=28, ordered_spd=28, minute=100, port_bearing=215)
+        self.assertEqual((spd, courses, pq), (12, [215], 1))
+        # 2. Within 12-min commit window (minute 105), holds 215 deg without re-querying port even if port bearing changes!
+        spd2, courses2, pq2, _ = self.run_detach_ai(cur_flot=50, max_flot=100, max_spd=28, ordered_spd=28, minute=105, port_bearing=40, table_vm=m)
+        self.assertEqual((spd2, courses2, pq2), (12, [215], 0))
+        # 3. After 12-min commit window (minute 113), re-evaluates port bearing to 40 deg.
+        spd3, courses3, pq3, _ = self.run_detach_ai(cur_flot=50, max_flot=100, max_spd=28, ordered_spd=28, minute=113, port_bearing=40, table_vm=m)
+        self.assertEqual((spd3, courses3, pq3), (12, [40], 1))
+        # 4. Slow ship (max_spd=18 -> half=9) caps to 9 kt; very slow (max_spd=12 -> floor 8) caps to 8 kt.
+        self.assertEqual(self.run_detach_ai(cur_flot=50, max_spd=18, ordered_spd=18)[0], 9)
+        self.assertEqual(self.run_detach_ai(cur_flot=50, max_spd=12, ordered_spd=12)[0], 8)
+        # 5. Undamaged detached ship (0% flood, 10% dmg): untouched.
+        self.assertEqual(self.run_detach_ai(cur_flot=100, damage=10, ordered_spd=28)[:2], (28, []))
+        # 6. Jammed rudder: untouched (neither speed cap nor port override).
+        self.assertEqual(self.run_detach_ai(rudder_jam=1, cur_flot=40, ordered_spd=28)[:2], (28, []))
+        # 7. Close-range enemy (<12,000 yd): keeps flooding speed cap, yields port course to native disengage/evade!
+        self.assertEqual(self.run_detach_ai(cur_flot=40, enemy_dist=9000, ordered_spd=28)[:2], (12, []))
+        # 8. Multi-ship or manual division: untouched.
+        self.assertEqual(self.run_detach_ai(count=2, cur_flot=40, ordered_spd=28)[:2], (28, []))
+        self.assertEqual(self.run_detach_ai(ai_ctrl=0, cur_flot=40, ordered_spd=28)[:2], (28, []))
 
 
 if __name__=="__main__":unittest.main(verbosity=2)

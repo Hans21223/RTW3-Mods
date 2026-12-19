@@ -43,11 +43,27 @@ SIZE_TEXT = ("A KE (corvette) must be between {} and {} tons (by era: 2500t / 35
 # Reads that keep the real type number (see the docstring), reference addresses.
 IDENTITY = {
     0x69F4E2: "ship window caption", 0x75CDDB: "list text", 0x94C865: "list text",
-    0x7CF6E6: "news text", 0x7E83FE: "news text", 0x7E852B: "news text", 0x7E8805: "news text", 0x7E8932: "news text",
-    0x93F595: "ShipType key of saved designs and ships", 0x5E308D: "the designer's class warning",
+    0x7CF6E6: "news text", 0x7E83FE: "news text", 0x7E852B: "news text",
+    0x7E8682: "news text", 0x7E8805: "news text", 0x7E8932: "news text",
+    0x93BA3F: "ship text", 0x93F595: "ShipType key of saved designs and ships",
+    0x5E308D: "the designer's class warning",
+    0x5D4935: "KE 24-knot max speed cap (exempt FF)",
     0x5EC03A: "designer Ship type list selection",
     0x5E76FC: "designer working copy", 0x83BE65: "ship copy", 0x83C49C: "ship copy",
-    0x75B596: "campaign ship type copy", 0x7EE508: "campaign ship type load",
+    0x5BDCA4: "refit campaign ship type copy", 0x5BDDBF: "rebuild campaign ship type copy",
+    0x66C517: "campaign ship type copy", 0x75B596: "campaign ship type copy", 0x7EE508: "campaign ship type load",
+    # TypeText wrapper (0x928C38) display callers: Design report, Open design, Build screen, ship/list labels
+    0x5AFDCD: "type text", 0x5B5A0C: "type text", 0x5BFC27: "type text",
+    0x5D46DF: "designer check type text", 0x5D4A20: "designer check type text", 0x5D4A69: "designer check type text",
+    0x5D737E: "Design report title",
+    0x61FA9B: "Open design / Build list", 0x6202B3: "Open design / Build list",
+    0x621108: "Open design list", 0x6214C7: "Open design list",
+    0x624D33: "Build screen list", 0x62510D: "Build screen list",
+    0x62611E: "Build screen list", 0x626B6C: "Build screen list",
+    0x860118: "type text", 0x899F53: "type text", 0x89A1DD: "type text",
+    0x8B4DDF: "type text", 0x8B4E01: "type text", 0x8B4E3E: "type text",
+    0x8F165C: "type text", 0x9045C4: "ship display name",
+    0x90FFED: "type text", 0x9100EE: "type text", 0x956F9A: "type text",
 }
 # Reads that draw a frigate as a destroyer: the hull outline reset (range, outline table, size) and the eight reads
 # that feed the picture's size curve (designer, render, redraw of a resized hull).

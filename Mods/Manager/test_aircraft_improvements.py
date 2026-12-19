@@ -245,4 +245,26 @@ class AircraftTests(unittest.TestCase):
         self.assertEqual(f.get(SOURCE+0x9d), 200); self.assertEqual(f.get(SOURCE+0xa1), 7)
 
 
+    def test_prototype_reliability_priority_fixes_double_pick_and_p2(self):
+        stop = self.info["sites"][3]["address"]+7
+        cases = (
+            # (p1, p2, src_rel, post_prio_rel, roll, expected_rel)
+            (6, 6, 1, 1, 99, 2),   # double-picked Reliability, vanilla missed -> guaranteed +1
+            (6, 6, 1, 2, 99, 2),   # double-picked Reliability, vanilla already hit -> no extra +1
+            (6, 6, 3, 3, 0, 3),    # already at max Good (3) -> capped at 3
+            (0, 6, 1, 1, 39, 2),   # P2-only Reliability, roll < 40 -> +1
+            (0, 6, 1, 1, 40, 1),   # P2-only Reliability, roll >= 40 -> unchanged
+            (0, 6, 3, 3, 0, 3),    # P2-only at cap 3 -> capped at 3
+            (6, 0, 1, 1, 0, 1),    # P1-only Reliability -> stays native (no extra roll)
+            (0, 1, 1, 1, 0, 1),    # neither Reliability -> unchanged
+        )
+        for p1, p2, src_rel, post_rel, roll, expected in cases:
+            f = self.fixture(); f.put(f.state+mod.MODE, 2); f.put(f.state+mod.SOURCE, SOURCE)
+            f.put(DATA+0xd000, CLONE); f.put(NATION+0x212, p1); f.put(NATION+0x216, p2)
+            f.put(SOURCE+0x44, src_rel); f.put(CLONE+0x44, post_rel)
+            f.stubs[self.info["random"]] = lambda r=roll: f.ret(r)
+            f.run("prototype", esi=SOURCE, edi=DATA+0xd000, stops=[stop])
+            self.assertEqual(f.get(CLONE+0x44), expected, (p1, p2, src_rel, post_rel, roll))
+
+
 if __name__ == "__main__": unittest.main()

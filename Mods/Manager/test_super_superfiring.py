@@ -225,15 +225,27 @@ class SuperSuperfiringTests(unittest.TestCase):
         self.put(ORIG_LIST+8, len(specs))
         return out
 
-    def missile_mounts(self, *letters):
+    def missile_mounts(self, *specs):
+        """specs: either 'B' (uses default SPOTS[letter]) or ('B', dist)."""
         out = []
-        for i, letter in enumerate(letters):
+        for i, spec in enumerate(specs):
+            letter, dist = (spec, SPOTS.get(spec, 2000)) if isinstance(spec, str) else spec
             t = TORPS_MEM+0x40*i; out.append(t)
             self.vm.mem_write(t, bytes(0x40))
             self.put(t+feature.CODE, ord(letter), 2)
+            self.put(t+feature.MOUNT_DISTANCE, dist)
             self.put(TORP_ITEMS+4*i, t)
-        self.put(TORP_LIST+8, len(letters))
+        self.put(TORP_LIST+8, len(specs))
         return out
+
+    def missile_label(self, mount):
+        sp = STACK+0x8000
+        self.put(sp-4, 0x5EB); self.put(sp-8, 0xC0DE)
+        self.calls = []
+        self.call(feature.missile_label_thunk(CODE+0x2E00, INFO, self.texts), at=CODE+0x2E00,
+                  EAX=self.get_u16(mount+feature.CODE), EDX=FRAME-0x14, EBX=mount, ESP=sp-8)
+        letter_text = self.get(sp-4)
+        return (self.text(letter_text) if letter_text != 0x5EB else None), [c for c in self.calls if c[0] == "assign"]
 
     def emulate(self, start, stop, **registers):
         regs = dict(EAX=0, EBX=0x1111, ECX=0, EDX=0, ESI=0x2222, EDI=0x3333, EBP=FRAME, ESP=STACK+0x8000)
@@ -312,26 +324,37 @@ class SuperSuperfiringTests(unittest.TestCase):
         self.assertEqual(self.label(a), (None, []))
 
     def test_missile_at_b_keeps_gun_turret_labeled_bb_and_supports_missile_bb(self):
-        # Larc's scenario: missile launcher in B + gun turret at A and BB -> gun turret stays BB!
-        a, b_gun = self.turrets("A", "B")
-        self.missile_mounts("B")
-        self.assertEqual(self.label(b_gun), ("BB", [("assign", FRAME-0x14, "Forward super-superfiring")]))
-        # Two missiles in B + gun turret in B -> gun turret is BBB!
-        self.missile_mounts("B", "B")
-        self.assertEqual(self.label(b_gun), ("BBB", [("assign", FRAME-0x14, "Forward super-superfiring")]))
-        # list_thunk counts missile in B so BB is offered in both Add turret & Add missile dialogs
+        # Order 1 (Larc's new bug): A gun (3000) + B gun (2000) + BB missile (1000) + BBB missile (1)
+        # B gun MUST stay B (None), BB missile -> BB, BBB missile -> BBB!
+        a, b_gun = self.turrets(("A", 2, 3000, 0), ("B", 2, 2000, 0))
+        m_bb, m_bbb = self.missile_mounts(("B", 1000), ("B", 1))
+        self.assertEqual(self.label(b_gun), (None, []))
+        self.assertEqual(self.missile_label(m_bb), ("BB", [("assign", FRAME-0x14, "Forward super-superfiring")]))
+        self.assertEqual(self.missile_label(m_bbb), ("BBB", [("assign", FRAME-0x14, "Forward super-superfiring")]))
+
+        # Order 2 (Larc's original scenario): A gun (3000) + B missile (2000) + BB gun (1000)
+        # B missile stays B (None), BB gun stays BB!
+        a, bb_gun = self.turrets(("A", 2, 3000, 0), ("B", 2, 1000, 0))
+        m_b = self.missile_mounts(("B", 2000))[0]
+        self.assertEqual(self.missile_label(m_b), (None, []))
+        self.assertEqual(self.label(bb_gun), ("BB", [("assign", FRAME-0x14, "Forward super-superfiring")]))
+
+        # Order 3: two missiles in B (2000) and BB (1000) + BBB gun (1) -> gun is BBB!
+        a, bbb_gun = self.turrets(("A", 2, 3000, 0), ("B", 2, 1, 0))
+        m1, m2 = self.missile_mounts(("B", 2000), ("B", 1000))
+        self.assertEqual(self.missile_label(m1), (None, []))
+        self.assertEqual(self.missile_label(m2), ("BB", [("assign", FRAME-0x14, "Forward super-superfiring")]))
+        self.assertEqual(self.label(bbb_gun), ("BBB", [("assign", FRAME-0x14, "Forward super-superfiring")]))
+
+        # list_thunk counts across both guns & missiles: 1 -> offers BB, 2 -> offers BBB
         code_b = feature.list_thunk(CODE+0x2C00, INFO, "B", self.texts)
-        self.calls = []; self.turrets("A"); self.missile_mounts("B")
+        self.calls = []; self.turrets("A"); self.missile_mounts(("B", 2000))
         self.call(code_b, at=CODE+0x2C00, EAX=DIALOG, EDX=0x7777)
         self.assertEqual([c for c in self.calls if c[0] == "added"], [("added", "BB - Forward super-superfiring")])
-        # missile_label_thunk: gun in B + missile in B -> missile labeled BB
-        self.turrets("A", "B")
-        m_b = self.missile_mounts("B")[0]
-        sp = STACK+0x8000; self.put(sp-4, 0x5EB); self.put(sp-8, 0xC0DE)
-        self.calls = []
-        self.call(feature.missile_label_thunk(CODE+0x2E00, INFO, self.texts), at=CODE+0x2E00,
-                  EAX=ord("B"), EDX=FRAME-0x14, EBX=m_b, ESP=sp-8)
-        self.assertEqual(self.text(self.get(sp-4)), "BB")
+        self.calls = []; self.turrets(("A", 2, 3000, 0), ("B", 2, 2000, 0)); self.missile_mounts(("B", 1000))
+        self.call(code_b, at=CODE+0x2C00, EAX=DIALOG, EDX=0x7777)
+        self.assertEqual([c for c in self.calls if c[0] == "added"], [("added", "BBB - Forward super-superfiring")])
+
         # missile_place_thunk: BB missile shifts 1 spacing midships (A=3000, B=2000 -> 1000)
         self.vm.mem_write(TEXT, "BB - Forward super-superfiring".encode("utf-16-le")+b"\0\0")
         self.put(FRAME-0x10, TEXT); self.put(FRAME-0x4, m_b)
