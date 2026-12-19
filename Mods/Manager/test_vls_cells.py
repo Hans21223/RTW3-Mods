@@ -404,5 +404,17 @@ class VLSTests(unittest.TestCase):
         self.assertGreater(order.index('vls-cells'),order.index('battle-ai'))
         self.assertGreater(order.index('vls-cells'),order.index('live-cheats'))
 
+    def test_discover_succeeds_after_modern_research_super_topside_patch(self):
+        # modern_research (point_defence.super_topside at 0x94A41C) attaches before vls_cells.
+        info = audit.discover(self.blob, BASE)
+        _, plans, _ = audit.build(0x40000000, info)
+        b = bytearray(self.blob)
+        for p in plans:
+            if p['address'] == 0x94A41C:
+                rep = bytes.fromhex(p['replacement'])
+                b[p['address']-BASE:p['address']-BASE+len(rep)] = rep
+        discovered = vls.discover(bytes(b), BASE)
+        self.assertEqual(next(s['address'] for s in discovered['sites'] if s['name'] == 'topside'), 0x94A37C)
+
 
 if __name__=='__main__':unittest.main(verbosity=2)

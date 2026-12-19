@@ -95,7 +95,7 @@ WINDOWS = (
     (0x52729C, 132, "9646bdddf036eb19c126d1fb228ea7b5a86aa5cc164e821ee3627afbb7c3a81f"),
     (0x52AF2C, 32, "e6769f79674b299448dd3efc6f0576e4512ee57cd521e20cda129671a1e8d8f3"),
     (0x52A91C, 116, "175f1359ae57a062a2274e559a9c12ae2bd79edc91a1b1487f2450c0a6480821"),
-    (0x94A23C, 830, "855a4fd9f6b6dbe0fe46ee73b3239cf7e34d0e2c8e535942ecce2dc03a9cc355"),
+    (0x94A23C, 480, "cb5288ed6b974b97ddfc7cc0adab8b6cb1b8987832a98765bb836077626c9d74"),   # up to 0x94A41C (point_defence super_topside)
     (0x83E5D0, 1958, "9be775750dabdcd12d0dd134887777749673a5d8a181d779b076bde488383223"),
     # AIDesignShip: ECX = GetBNation(main, design.Nation), EDX = design, call AdjustAIDesignWeights.
     (0x7B6AC0, 0x19, "fa85ad01d7142c28927df51abb3dbb761c0cc9d98ab053eab30597f8a51feaa1"),
