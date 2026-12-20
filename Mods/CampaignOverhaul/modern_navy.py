@@ -46,6 +46,7 @@ WINDOWS = (
     (0x950090, 0x10, "37acde6a552d53652a871876e0b8d1050b244bafeee6c2c6901d8f7d0490bfe0"),   # IsCarrier: CV, CVL
     (0x82A5B4, 0x10, "29ad8c2ebf3979ef8a6b0d521b0d21a0d19816951606f4c091d3ac0ded37dbaf"),   # TCampaignShip.IsCarrier: CV, CVL
     (0x946588, 0x18, "5beb9a0f2f0167dfaabfda1f84aadd3f1a6018c7b8b96054f70f1b9ea4dc8dab"),   # IdentifyShipType: CV/CVL check
+    (0x6C7245, 0x10, "e8e6141ea7ee7a22e9a61dab246531f8796c2ad8edda50d3ce840a871a7142d9"),   # AddScenarioAirUnits: CV/CVL check
     (0x916F90, 0x60, "9b630e265d4bbb5e0bafce313bea31d56a7153cd7886493106011b5e86ed1a79"),   # ship AA values (heavy)
     (0x960D8F, 0x10, "90f57e32d8e694d35f3d4f3099521936c2bc85248039aa30b4496ff158db98d3"),   # air attack: heavy AA of each ship near the target
     (0x960E14, 0x10, "b053d6efd2bc3180de971e2bfd4ef2c3c209baef89011044683594d14cf8e4b1"),
@@ -62,12 +63,12 @@ BBV_TYPES = (0, 1)   # BB, BC
 AV = 8               # an AV with a flight deck is a hybrid too (VTOL fighters, modern_carrier)
 NATIVE = dict(asw_back=0x813F87, weight_factor=0x93973C, cost_factor=0x93A67C, nuclear_back=0x90991F,
               type_back=0x95160A, reader_back=0x951B1E, reader_found=0x951B36, equal=0x30C7CC,
-              identify_back=0x94658E)
+              identify_back=0x94658E, scenario_air_carrier=0x6C724F, scenario_air_other=0x6C7305)
 SITES = (("asw", 0x813F81, 6), ("weight", 0x93967D, 6), ("cost", 0x93A3BB, 6), ("fire1", 0x913087, 7),
          ("fire2", 0x9132C7, 7), ("fire3", 0x9134FB, 7), ("fire4", 0x91363D, 7), ("fire5", 0x9137EE, 7),
          ("usv_name", 0x6C1AA2, 5), ("usv_design", 0x6C1AC1, 5), ("nuclear", 0x90991A, 5), ("type_name", 0x951605, 5),
          ("type_reader", 0x951B18, 6), ("is_carrier", 0x950090, 7), ("is_campaign_carrier", 0x82A5B4, 7),
-         ("identify_type", 0x946588, 6),
+         ("identify_type", 0x946588, 6), ("scenario_air", 0x6C7245, 10),
          ("haa1", 0x960D91, 5), ("haa2", 0x960E16, 5), ("haa3", 0x960F7A, 5))
 CALLS = {"weight": "weight", "cost": "cost", **{f"fire{i}": "fire" for i in range(1, 6)},   # call sites, not jumps
          **{f"haa{i}": "haa" for i in range(1, 4)}}
@@ -113,7 +114,7 @@ def build(page, info, ext, doctrine=None, drones=None):
               usv_name=page+0x240, usv_design=page+0x2C0, quiet=page+0x340, nuclear=page+0x600, type_name=page+0x3C0,
               type_reader=page+0x400, is_carrier=page+0x440, bbv_table=page+0x4C0, texts=page+0x800, factors=page+0x7F0,
               haa=page+0x700, haa_slots=page+0x560, frigate_year=page+0x7E0, frigate_type=page+0x7E4,
-              is_campaign_carrier=page+0xC00, identify_type=page+0xD00)
+              is_campaign_carrier=page+0xC00, identify_type=page+0xD00, scenario_air=page+0xD80)
     n, code = info, {}
     site = {s["name"]: s for s in info["sites"]}
     texts, cursor = {}, at["texts"]
@@ -307,6 +308,13 @@ def build(page, info, ext, doctrine=None, drones=None):
     c.mark("native_pop"); c.emit(b"\x59")
     c.mark("native"); c.emit(b"\x5a"+bytes.fromhex(site["identify_type"]["original"])); c.branch(b"\xe9", n["identify_back"])
     code["identify_type"] = c.finish()
+
+    # AddScenarioAirUnits (0x6C7245, EBX TFightingShip): natively branches on inline `ShipType in (5, 6)`, so BBVs and
+    # flight-deck AVs fell through to the floatplane-only branch instead of loading their campaign squadrons from
+    # Air group management. Delegate to at["is_carrier"] (which preserves EBX/ECX/EDX/ESI/EDI/EBP).
+    c = Code(at["scenario_air"]); c.emit(b"\x8b\xc3"); c.branch(b"\xe8", at["is_carrier"])
+    c.emit(b"\x84\xc0"); c.branch(b"\x0f\x84", n["scenario_air_other"]); c.branch(b"\xe9", n["scenario_air_carrier"])
+    code["scenario_air"] = c.finish()
     del at["haa_slots"]
     blocks = [dict(name="Modern fleet: heavy AA call slots", address=slots, bytes="00"*12),
               dict(name="Modern fleet: BBV tactical callers", address=at["bbv_table"],
@@ -316,7 +324,7 @@ def build(page, info, ext, doctrine=None, drones=None):
               dict(name="Modern fleet: composite factors", address=at["factors"],
                    bytes=struct.pack("<ff", COMPOSITE_WEIGHT, COMPOSITE_COST).hex())]
     room = dict(asw=0x100, composite=0x80, usv_name=0x80, usv_design=0x80, quiet=0x80, nuclear=0x100, is_carrier=0x80,
-                is_campaign_carrier=0x100, identify_type=0x80, haa=0xE0)
+                is_campaign_carrier=0x100, identify_type=0x80, scenario_air=0x40, haa=0xE0)
     for name, body in code.items():
         if not name.startswith("text_") and len(body) > room.get(name, 0x40):
             raise ValueError("Modern fleet code exceeds its reservation: "+name)

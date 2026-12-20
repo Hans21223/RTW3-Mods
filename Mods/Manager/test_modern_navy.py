@@ -242,6 +242,25 @@ class BBVTests(unittest.TestCase):
         self.assertEqual(ident(0, cal=8, turrets=2), 5)
         self.assertEqual(ident(5, cal=6, turrets=0), 5)
 
+    def test_add_scenario_air_units_loads_bbv_and_flight_deck_av_squadrons(self):
+        carrier, other = NAVY["scenario_air_carrier"], NAVY["scenario_air_other"]
+        def branch(kind, deck=1, aircraft=14):
+            w = World(); w.vm.mem_write(SHIP, bytes(0xA00))
+            w.put(SHIP+0x9D3, kind, 1); w.put(SHIP+0x9D9, deck, 1); w.put(SHIP+0x9E0, aircraft)
+            h = w.vm.hook_add(1 << 2, lambda vm, a, s, u: vm.emu_stop() if a in (carrier, other) else None)
+            try:
+                for reg, val in dict(EBX=SHIP, ECX=0x1111, EDX=0x2222, ESI=0x3333, EDI=0x4444, EBP=FRAME, ESP=STACK+0x8000).items():
+                    w.vm.reg_write(globals()["UC_X86_REG_"+reg], val)
+                w.vm.emu_start(0x6C723E, 0, count=20000)
+            finally: w.vm.hook_del(h)
+            self.assertEqual((w.reg("EBX"), w.reg("ECX"), w.reg("EDX"), w.reg("ESI"), w.reg("EDI")),
+                             (SHIP, 0x1111, 0x2222, 0x3333, 0x4444))
+            return w.reg("EIP")
+        for kind in (5, 6, 0, 1, navy.AV):
+            self.assertEqual(branch(kind), carrier, kind)
+        self.assertEqual((branch(0, deck=0), branch(1, aircraft=0), branch(navy.AV, deck=0), branch(3), branch(9)),
+                         (other, other, other, other, other))
+
 
 class FrigateTests(unittest.TestCase):
     def name(self, year, kind=navy.KE):

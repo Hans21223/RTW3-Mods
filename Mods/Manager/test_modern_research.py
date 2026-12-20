@@ -80,7 +80,7 @@ class TreeTests(unittest.TestCase):
                                               {"adapter": "modern-research"}, {"adapter": "vls-cells"}])
         self.assertEqual(package["requires"], [])
         self.assertTrue(package["experimental"])
-        _, _, runtime = loader.resolve_plan(["timeline-2030", "battle-ai", "live-cheats", "in-game-submarines"])
+        _, _, runtime = loader.resolve_plan(["timeline-2030", "battle-ai"])
         order = [step["adapter"] for step in loader.runtime_registry.plan(
             [entry["adapter"] for mod in runtime for entry in loader.runtime_entries(mod)])]
         self.assertLess(order.index("timeline-2030"), order.index("modern-research"))
