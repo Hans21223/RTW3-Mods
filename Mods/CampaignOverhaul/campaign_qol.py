@@ -98,6 +98,16 @@ GUARDS = dict(unopposed=0x6B7037, unopposed_go=0x6B7044, unopposed_skip=0x6B7221
 GUARD_SITES = dict(unopposed=13, surprise=9, landed=9, combat=9)                      # bytes each replaces
 GUARD_CODE = dict(unopposed=0x000, surprise=0x080, landed=0x100, combat=0x180, end=0x200)
 GUARD_PAGE = 0x3400                     # in the allocation, after the building programme's code
+# Ship Details (TdlgShipStatus): lbSAM (+0x5C0) sits at Left=6, Top=159, 146px left of aDisplayGlobe (+0x5BC, Left=152)
+# and 32px above lbTorps (+0x4D8, Top=191). Hook the SetText(lbSSM, "") call at 0x6D6AEC right after lbSAM is filled to
+# set AutoSize=False, WordWrap=True, Width=max(40, Globe.Left-lbSAM.Left-4), Height=max(24, lbTorps.Top-lbSAM.Top-2),
+# ShowHint=True, and mirror lbSAM.Caption -> lbSAM.Hint so 3-tier SAM loadouts wrap cleanly on 2 lines instead of clipping.
+SAM_WRAP_WINDOW = (0x6D6AE4, 0x13, "0a4efed3d43c1555b64b681cd8fbfe667aabcc5f805247f3e3666b593e715603")
+SAM_WRAP = dict(site=0x6D6AEC, set_text=0x451CA0, get_text=0x451C50, set_word_wrap=0x476D58,
+                set_show_hint=0x451DCC, ustr_asg=0x30BCCC, ustr_clr=0x30B8DC)
+SAM_WRAP_FIELDS = dict(lb_sam=0x5C0, lb_torps=0x4D8, globe=0x5BC, left=0x50, top=0x54, hint=0x90,
+                       set_auto_size=0x94, set_bounds=0xE0)
+SAM_WRAP_PAGE = 0x3600                  # in the 0x4000 allocation, after GUARD_PAGE (0x3400..0x35FF)
 
 
 def published(blob, name):
@@ -212,6 +222,11 @@ def discover(blob, base, settings=None):
     if (blob[zoom-base:zoom-base+6] != b"\x8b\x83"+struct.pack("<I", PICTURE["globe"])
             or PICTURE["rotate_button"] not in published(blob, "MouseRotateButton") or 0x2E0 not in published(blob, "Projection")):
         raise ValueError("Unsupported designer ship picture.")
+    sw_at, sw_size, sw_digest = SAM_WRAP_WINDOW
+    if hashlib.sha256(blob[sw_at-0x301000:sw_at-0x301000+sw_size]).hexdigest() != sw_digest:
+        raise ValueError("Unsupported Ship Details SAM label layout.")
+    sam_wrap = {k: v+delta for k, v in SAM_WRAP.items()}
+    sam_wrap["original"] = blob[sam_wrap["site"]-base:sam_wrap["site"]-base+5].hex()
     return dict(settings=values, static_patches=plans, clock=clocks[0],
                 main_slot=layout["main_slot"], player_field=layout["player_field"],
                 ship_list=layout["ship_list"], ship=layout["ship"], funds=layout["nation"]["funds"],
@@ -237,6 +252,7 @@ def discover(blob, base, settings=None):
                                line_original=blob[PROGRAMME["line"]+delta-base:PROGRAMME["line"]+delta-base+5].hex()),
                 guards={k: v+delta for k, v in GUARDS.items()},
                 guard_originals={k: blob[GUARDS[k]+delta-base:GUARDS[k]+delta-base+size].hex() for k, size in GUARD_SITES.items()},
+                sam_wrap=sam_wrap,
                 player_orders_limited=False, existing_ships_deleted=False)
 
 
@@ -300,6 +316,43 @@ def wheel_hook(address, handler, info):
     c.mark("native"); c.emit(b"\x8b\x83"); c.u32(info["picture"]); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84","shown")
     c.emit(b"\xc6\x80"); c.u32(info["rotate_button"]); c.emit(bytes([info["pan_button"]]))   # middle-drag pans the picture
     c.mark("shown"); c.emit(bytes.fromhex(info["form_show_original"])); c.branch(b"\xe9",info["form_show"]+7)
+    return c.finish()
+
+
+def sam_wrap_thunk(address, info):
+    """Replaces SetText(lbSSM, '') at 0x6D6AEC right after TdlgShipStatus fills lbSAM (EBX=form):
+    calls original SetText, then configures lbSAM with AutoSize=False, WordWrap=True, DPI-derived
+    Width=max(40, Globe.Left-lbSAM.Left-4), Height=max(24, lbTorps.Top-lbSAM.Top-2), ShowHint=True,
+    and mirrors lbSAM.Caption -> lbSAM.Hint."""
+    sw, F = info["sam_wrap"], SAM_WRAP_FIELDS
+    c = Code(address)
+    c.branch(b"\xe8", sw["set_text"])                         # original lbSSM.SetText(nil)
+    c.emit(b"\x55\x8b\xec\x6a\x00\x53\x56\x57")               # [ebp-4]=temp UnicodeString; push ebx,esi,edi
+    c.emit(b"\x8b\xb3"); c.u32(F["lb_sam"]); c.emit(b"\x85\xf6"); c.branch(b"\x0f\x84", "done")
+    c.emit(b"\x8b\xbb"); c.u32(F["globe"]); c.emit(b"\x85\xff"); c.branch(b"\x0f\x84", "done")
+    c.emit(b"\x8b\x83"); c.u32(F["lb_torps"]); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", "done")
+    # AutoSize := False (VMT +0x94), WordWrap := True, ShowHint := True
+    c.emit(b"\x8b\xc6\x33\xd2\x8b\x08\xff\x91"); c.u32(F["set_auto_size"])
+    c.emit(b"\x8b\xc6\xb2\x01"); c.branch(b"\xe8", sw["set_word_wrap"])
+    c.emit(b"\x8b\xc6\xb2\x01"); c.branch(b"\xe8", sw["set_show_hint"])
+    # Width = max(40, Globe.Left - lbSAM.Left - 4)
+    c.emit(b"\x8b\x47" + bytes([F["left"]]) + b"\x2b\x46" + bytes([F["left"]]) + b"\x83\xe8\x04")
+    c.emit(b"\x83\xf8\x28"); c.branch(b"\x0f\x8d", "w_ok"); c.emit(b"\xb8\x28\x00\x00\x00")
+    c.mark("w_ok"); c.emit(b"\x50")                           # push Width
+    # Height = max(24, lbTorps.Top - lbSAM.Top - 2)
+    c.emit(b"\x8b\x83"); c.u32(F["lb_torps"])
+    c.emit(b"\x8b\x40" + bytes([F["top"]]) + b"\x2b\x46" + bytes([F["top"]]) + b"\x83\xe8\x02")
+    c.emit(b"\x83\xf8\x18"); c.branch(b"\x0f\x8d", "h_ok"); c.emit(b"\xb8\x18\x00\x00\x00")
+    c.mark("h_ok"); c.emit(b"\x50")                           # push Height
+    # SetBounds(lbSAM, Left=lbSAM.Left, Top=lbSAM.Top, Width, Height)
+    c.emit(b"\x8b\x56" + bytes([F["left"]]) + b"\x8b\x4e" + bytes([F["top"]]) + b"\x8b\xc6")
+    c.emit(b"\x8b\x38\xff\x97"); c.u32(F["set_bounds"])
+    # Mirror lbSAM.Caption -> lbSAM.Hint via GetText + UStrAsg + UStrClr
+    c.emit(b"\x8d\x55\xfc\x8b\xc6"); c.branch(b"\xe8", sw["get_text"])
+    c.emit(b"\x8b\x55\xfc\x8d\x86"); c.u32(F["hint"]); c.branch(b"\xe8", sw["ustr_asg"])
+    c.emit(b"\x8d\x45\xfc"); c.branch(b"\xe8", sw["ustr_clr"])
+    c.mark("done")
+    c.emit(b"\x5f\x5e\x5b\x8b\xe5\x5d\xc3")
     return c.finish()
 
 
@@ -788,6 +841,12 @@ def attach(wait=30, settings=None):
             image,sites=guards_code(allocation+GUARD_PAGE,info)
             memory.write(handle,allocation+GUARD_PAGE,image); rt.K.FlushInstructionCache(handle,allocation+GUARD_PAGE,len(image))
             plans+=[patch(name,site,old,new) for name,site,old,new in sites]
+            sam_at=allocation+SAM_WRAP_PAGE; sam_code=sam_wrap_thunk(sam_at,info)
+            if len(sam_code)>0x200: raise ValueError("QoL SAM wrap code exceeds reservation.")
+            memory.write(handle,sam_at,sam_code); rt.K.FlushInstructionCache(handle,sam_at,len(sam_code))
+            sw=info["sam_wrap"]
+            plans.append(patch("Ship Details lbSAM word-wrap and tooltip",sw["site"],bytes.fromhex(sw["original"]),
+                               b"\xe8"+struct.pack("<i",sam_at-sw["site"]-5)))
             old=bytes.fromhex(info["form_show_original"])
             plans.append(patch("Designer mouse wheel on the box under the pointer",info["form_show"],old,
                                b"\xe9"+struct.pack("<i",hook-info["form_show"]-5)+b"\x90"*(len(old)-5)))

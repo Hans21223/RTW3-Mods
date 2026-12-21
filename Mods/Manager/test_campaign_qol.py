@@ -664,4 +664,95 @@ class InvasionGuardTests(unittest.TestCase):
             if stop==g["combat_enemy"]: self.assertEqual(m.reg_read(UC_X86_REG_EDI),attacker)
 
 
+class ShipStatusSamWrapTests(unittest.TestCase):
+    """TdlgShipStatus lbSAM word-wrap + hover tooltip fix across 96/150/200% DPI."""
+    def test_sam_label_wraps_and_mirrors_caption_to_hint_across_dpis(self):
+        blob = (HERE/"native-designer-inspection.text.bin").read_bytes()
+        info = qol.discover(blob, 0x301000)
+        self.assertEqual(info["sam_wrap"]["site"], 0x6D6AEC)
+        CODE, STUBS, DATA, STACK = 0x100000, 0x200000, 0x300000, 0x400000
+        BACK = STUBS + 0x200
+        stubs = dict(set_text=STUBS+0x00, get_text=STUBS+0x10, set_word_wrap=STUBS+0x20,
+                     set_show_hint=STUBS+0x30, ustr_asg=STUBS+0x40, ustr_clr=STUBS+0x50)
+        vmt_auto, vmt_bounds = STUBS+0x60, STUBS+0x70
+        test_info = dict(sam_wrap=stubs)
+        code = qol.sam_wrap_thunk(CODE, test_info)
+        self.assertLessEqual(len(code), 0x200)
+        F = qol.SAM_WRAP_FIELDS
+        caption_text = "32 H SAM, 16 M SAM, 32 L SAM"
+
+        for scale in (1.0, 1.5, 2.0):
+            vm = Uc(UC_ARCH_X86, UC_MODE_32)
+            for addr in (CODE, STUBS, DATA, STACK):
+                vm.mem_map(addr, 0x10000)
+            vm.mem_write(CODE, code)
+            put = lambda a, v: vm.mem_write(a, (v & 0xFFFFFFFF).to_bytes(4, "little"))
+            get = lambda a: struct.unpack("<i", vm.mem_read(a, 4))[0]
+            form, lb_sam, lb_ssm, lb_torps, globe, vmt, str_buf = (
+                DATA+0x100, DATA+0x1000, DATA+0x1200, DATA+0x1400, DATA+0x1600, DATA+0x1800, DATA+0x2000
+            )
+            raw_str = struct.pack("<HHiI", 1200, 2, -1, len(caption_text)) + caption_text.encode("utf-16-le") + b"\0\0"
+            vm.mem_write(str_buf, raw_str)
+            cap_ptr = str_buf + 12
+            put(vmt + F["set_auto_size"], vmt_auto)
+            put(vmt + F["set_bounds"], vmt_bounds)
+            put(lb_sam, vmt)
+            put(form + F["lb_sam"], lb_sam)
+            put(form + F["lb_torps"], lb_torps)
+            put(form + F["globe"], globe)
+            sam_l, sam_t = int(round(6 * scale)), int(round(159 * scale))
+            torp_t, globe_l = int(round(191 * scale)), int(round(152 * scale))
+            put(lb_sam + F["left"], sam_l); put(lb_sam + F["top"], sam_t)
+            put(lb_torps + F["top"], torp_t); put(globe + F["left"], globe_l)
+
+            calls = []
+            def hook(uc, addr, size, _):
+                eax, edx, ecx, esp = (uc.reg_read(UC_X86_REG_EAX), uc.reg_read(UC_X86_REG_EDX),
+                                      uc.reg_read(UC_X86_REG_ECX), uc.reg_read(UC_X86_REG_ESP))
+                pop = 4
+                if addr == stubs["set_text"]:
+                    calls.append(("SetText", eax, edx))
+                elif addr == vmt_auto:
+                    calls.append(("SetAutoSize", eax, edx & 0xFF))
+                elif addr == stubs["set_word_wrap"]:
+                    calls.append(("SetWordWrap", eax, edx & 0xFF))
+                elif addr == stubs["set_show_hint"]:
+                    calls.append(("SetShowHint", eax, edx & 0xFF))
+                elif addr == vmt_bounds:
+                    h, w = get(esp+4), get(esp+8)
+                    calls.append(("SetBounds", eax, edx, ecx, w, h))
+                    pop = 12
+                elif addr == stubs["get_text"]:
+                    put(edx, cap_ptr)
+                    calls.append(("GetText", eax))
+                elif addr == stubs["ustr_asg"]:
+                    put(eax, edx)
+                    calls.append(("UStrAsg", eax, edx))
+                elif addr == stubs["ustr_clr"]:
+                    put(eax, 0)
+                    calls.append(("UStrClr", eax))
+                else:
+                    return
+                uc.reg_write(UC_X86_REG_EIP, get(esp))
+                uc.reg_write(UC_X86_REG_ESP, esp + pop)
+
+            vm.hook_add(UC_HOOK_CODE, hook, begin=STUBS, end=STUBS+0x100)
+            sp = STACK + 0x8000
+            put(sp, BACK)
+            vm.reg_write(UC_X86_REG_ESP, sp)
+            vm.reg_write(UC_X86_REG_EBP, STACK + 0x9000)
+            vm.reg_write(UC_X86_REG_EBX, form)
+            vm.reg_write(UC_X86_REG_EAX, lb_ssm)
+            vm.reg_write(UC_X86_REG_EDX, 0)
+            vm.emu_start(CODE, BACK, count=10000)
+            self.assertEqual(vm.reg_read(UC_X86_REG_EIP), BACK)
+            self.assertEqual(vm.reg_read(UC_X86_REG_EBX), form)
+            self.assertIn(("SetText", lb_ssm, 0), calls)
+            self.assertIn(("SetAutoSize", lb_sam, 0), calls)
+            self.assertIn(("SetWordWrap", lb_sam, 1), calls)
+            self.assertIn(("SetShowHint", lb_sam, 1), calls)
+            self.assertIn(("SetBounds", lb_sam, sam_l, sam_t, globe_l - sam_l - 4, torp_t - sam_t - 2), calls)
+            self.assertEqual(get(lb_sam + F["hint"]), cap_ptr)
+
+
 if __name__=="__main__":unittest.main(verbosity=2)

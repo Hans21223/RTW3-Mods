@@ -47,6 +47,7 @@ WINDOWS = (
     (0x82A5B4, 0x10, "29ad8c2ebf3979ef8a6b0d521b0d21a0d19816951606f4c091d3ac0ded37dbaf"),   # TCampaignShip.IsCarrier: CV, CVL
     (0x946588, 0x18, "5beb9a0f2f0167dfaabfda1f84aadd3f1a6018c7b8b96054f70f1b9ea4dc8dab"),   # IdentifyShipType: CV/CVL check
     (0x6C7245, 0x10, "e8e6141ea7ee7a22e9a61dab246531f8796c2ad8edda50d3ce840a871a7142d9"),   # AddScenarioAirUnits: CV/CVL check
+    (0x5E3B14, 0x18, "dd97b92b6862a4e0960aa248f785606b54225b7e5547fd95c635909b64ee39c1"),   # CheckDesign rebuild-to-CV/CVL check
     (0x916F90, 0x60, "9b630e265d4bbb5e0bafce313bea31d56a7153cd7886493106011b5e86ed1a79"),   # ship AA values (heavy)
     (0x960D8F, 0x10, "90f57e32d8e694d35f3d4f3099521936c2bc85248039aa30b4496ff158db98d3"),   # air attack: heavy AA of each ship near the target
     (0x960E14, 0x10, "b053d6efd2bc3180de971e2bfd4ef2c3c209baef89011044683594d14cf8e4b1"),
@@ -63,12 +64,13 @@ BBV_TYPES = (0, 1)   # BB, BC
 AV = 8               # an AV with a flight deck is a hybrid too (VTOL fighters, modern_carrier)
 NATIVE = dict(asw_back=0x813F87, weight_factor=0x93973C, cost_factor=0x93A67C, nuclear_back=0x90991F,
               type_back=0x95160A, reader_back=0x951B1E, reader_found=0x951B36, equal=0x30C7CC,
-              identify_back=0x94658E, scenario_air_carrier=0x6C724F, scenario_air_other=0x6C7305)
+              identify_back=0x94658E, scenario_air_carrier=0x6C724F, scenario_air_other=0x6C7305,
+              rebuild_cv_convert=0x5E3B23, rebuild_cv_skip=0x5E3BB8)
 SITES = (("asw", 0x813F81, 6), ("weight", 0x93967D, 6), ("cost", 0x93A3BB, 6), ("fire1", 0x913087, 7),
          ("fire2", 0x9132C7, 7), ("fire3", 0x9134FB, 7), ("fire4", 0x91363D, 7), ("fire5", 0x9137EE, 7),
          ("usv_name", 0x6C1AA2, 5), ("usv_design", 0x6C1AC1, 5), ("nuclear", 0x90991A, 5), ("type_name", 0x951605, 5),
          ("type_reader", 0x951B18, 6), ("is_carrier", 0x950090, 7), ("is_campaign_carrier", 0x82A5B4, 7),
-         ("identify_type", 0x946588, 6), ("scenario_air", 0x6C7245, 10),
+         ("identify_type", 0x946588, 6), ("scenario_air", 0x6C7245, 10), ("rebuild_cv", 0x5E3B14, 15),
          ("haa1", 0x960D91, 5), ("haa2", 0x960E16, 5), ("haa3", 0x960F7A, 5))
 CALLS = {"weight": "weight", "cost": "cost", **{f"fire{i}": "fire" for i in range(1, 6)},   # call sites, not jumps
          **{f"haa{i}": "haa" for i in range(1, 4)}}
@@ -114,7 +116,7 @@ def build(page, info, ext, doctrine=None, drones=None):
               usv_name=page+0x240, usv_design=page+0x2C0, quiet=page+0x340, nuclear=page+0x600, type_name=page+0x3C0,
               type_reader=page+0x400, is_carrier=page+0x440, bbv_table=page+0x4C0, texts=page+0x800, factors=page+0x7F0,
               haa=page+0x700, haa_slots=page+0x560, frigate_year=page+0x7E0, frigate_type=page+0x7E4,
-              is_campaign_carrier=page+0xC00, identify_type=page+0xD00, scenario_air=page+0xD80)
+              is_campaign_carrier=page+0xC00, identify_type=page+0xD00, scenario_air=page+0xD80, rebuild_cv=page+0xDC0)
     n, code = info, {}
     site = {s["name"]: s for s in info["sites"]}
     texts, cursor = {}, at["texts"]
@@ -315,6 +317,24 @@ def build(page, info, ext, doctrine=None, drones=None):
     c = Code(at["scenario_air"]); c.emit(b"\x8b\xc3"); c.branch(b"\xe8", at["is_carrier"])
     c.emit(b"\x84\xc0"); c.branch(b"\x0f\x84", n["scenario_air_other"]); c.branch(b"\xe9", n["scenario_air_carrier"])
     code["scenario_air"] = c.finish()
+
+    # CheckDesign rebuild-to-CV/CVL check (0x5E3B14, AL=design.ShipType, ESI=form, [ESI+0xE6C]=design): natively forces
+    # any non-CV/CVL with a flight deck to convert to CV/CVL on rebuild. Keep armed BBVs (BB/BC with FlightDeck != 0,
+    # AircraftCapacity > 0, main gun calibre >= 9", and Turrets.Count > 0) and flight-deck AVs as their own ship type;
+    # stripped BB/BC -> CV/CVL conversions (0 turrets or <= 8" main guns) still convert normally.
+    c = Code(at["rebuild_cv"])
+    c.emit(b"\x04\xfb\x2c\x02"); c.branch(b"\x0f\x82", n["rebuild_cv_skip"])           # already CV (5) or CVL (6)
+    c.emit(b"\x8b\x86"); c.u32(0xE6C)                                                  # eax = design
+    c.emit(b"\x80\xb8"); c.u32(0x9D9); c.emit(b"\x00"); c.branch(b"\x0f\x84", n["rebuild_cv_convert"])
+    c.emit(b"\x83\xb8"); c.u32(0x9E0); c.emit(b"\x00"); c.branch(b"\x0f\x8e", n["rebuild_cv_convert"])
+    c.emit(b"\x0f\xb6\x90"); c.u32(0x9D3)                                              # edx = design.ShipType
+    c.emit(b"\x80\xfa"+bytes([AV])); c.branch(b"\x0f\x84", n["rebuild_cv_skip"])
+    c.emit(b"\x80\xfa"+bytes([max(BBV_TYPES)])); c.branch(b"\x0f\x87", n["rebuild_cv_convert"])
+    c.emit(b"\x83\x78\x6d\x09"); c.branch(b"\x0f\x8c", n["rebuild_cv_convert"])        # main calibre >= 9"
+    c.emit(b"\x8b\x88"); c.u32(0x9A); c.emit(b"\x85\xc9"); c.branch(b"\x0f\x84", n["rebuild_cv_convert"])
+    c.emit(b"\x83\x79\x08\x00"); c.branch(b"\x0f\x8f", n["rebuild_cv_skip"])           # Turrets.Count > 0 -> keep BBV
+    c.branch(b"\xe9", n["rebuild_cv_convert"])
+    code["rebuild_cv"] = c.finish()
     del at["haa_slots"]
     blocks = [dict(name="Modern fleet: heavy AA call slots", address=slots, bytes="00"*12),
               dict(name="Modern fleet: BBV tactical callers", address=at["bbv_table"],
@@ -324,7 +344,7 @@ def build(page, info, ext, doctrine=None, drones=None):
               dict(name="Modern fleet: composite factors", address=at["factors"],
                    bytes=struct.pack("<ff", COMPOSITE_WEIGHT, COMPOSITE_COST).hex())]
     room = dict(asw=0x100, composite=0x80, usv_name=0x80, usv_design=0x80, quiet=0x80, nuclear=0x100, is_carrier=0x80,
-                is_campaign_carrier=0x100, identify_type=0x80, scenario_air=0x40, haa=0xE0)
+                is_campaign_carrier=0x100, identify_type=0x80, scenario_air=0x40, rebuild_cv=0x80, haa=0xE0)
     for name, body in code.items():
         if not name.startswith("text_") and len(body) > room.get(name, 0x40):
             raise ValueError("Modern fleet code exceeds its reservation: "+name)

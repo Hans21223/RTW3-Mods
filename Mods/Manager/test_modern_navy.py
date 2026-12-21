@@ -261,6 +261,26 @@ class BBVTests(unittest.TestCase):
         self.assertEqual((branch(0, deck=0), branch(1, aircraft=0), branch(navy.AV, deck=0), branch(3), branch(9)),
                          (other, other, other, other, other))
 
+    def test_rebuild_cv_check_preserves_armed_bbv_and_flight_deck_av(self):
+        FORM, TLIST = DATA+0x8000, DATA+0x7800
+        convert, skip = NAVY["rebuild_cv_convert"], NAVY["rebuild_cv_skip"]
+        def check(kind, deck=1, aircraft=14, cal=16, turrets=2):
+            w = World(); w.vm.mem_write(FORM, bytes(0xF00)); w.put(FORM+0xE6C, SHIP)
+            w.vm.mem_write(SHIP, bytes(0xA00)); w.put(SHIP+0x9D3, kind, 1); w.put(SHIP+0x9D9, deck, 1)
+            w.put(SHIP+0x9E0, aircraft); w.put(SHIP+0x6D, cal); w.put(SHIP+0x9A, TLIST); w.put(TLIST+8, turrets)
+            h = w.vm.hook_add(1 << 2, lambda vm, a, s, u: vm.emu_stop() if a in (convert, skip) else None)
+            try:
+                for reg, val in dict(EBX=0x1111, ESI=FORM, EDI=0x4444, EBP=FRAME, ESP=STACK+0x8000).items():
+                    w.vm.reg_write(globals()["UC_X86_REG_"+reg], val)
+                w.vm.emu_start(0x5E3B07, 0, count=20000)
+            finally: w.vm.hook_del(h)
+            self.assertEqual((w.reg("EBX"), w.reg("ESI"), w.reg("EDI")), (0x1111, FORM, 0x4444))
+            return w.reg("EIP")
+        self.assertEqual([check(k) for k in (0, 1, 5, 6)], [skip, skip, skip, skip])
+        self.assertEqual(check(navy.AV, cal=5, turrets=0), skip)
+        self.assertEqual((check(0, turrets=0), check(1, cal=8, turrets=2), check(3, cal=8, turrets=2)),
+                         (convert, convert, convert))
+
 
 class FrigateTests(unittest.TestCase):
     def name(self, year, kind=navy.KE):
