@@ -98,11 +98,11 @@ class AegisRadarTests(unittest.TestCase):
             names.append(world.assigned[0])
         self.assertEqual(names, ["AESA phased-array search", "Phased-array search (Aegis)", "Very advanced search"])
 
-    def test_radar_limit_7_and_the_ai_reserve_above_it_weigh_200_tons(self):
+    def test_radar_limit_7_and_the_ai_reserve_above_it_weigh_300_tons(self):
         for patched in (True, False):
             world = World(patched=patched)
             self.assertEqual([world.call(0x950A60, SHIP, limit) for limit in (3, 5, 6, 7, 8, -1 & 0xFFFFFFFF)],
-                             [30, 100, 200, 200, 200, 0] if patched else [30, 100, 200, 0, 0, 0])
+                             [30, 100, 200, 300, 300, 0] if patched else [30, 100, 200, 0, 0, 0])
 
 
 class StealthTests(unittest.TestCase):

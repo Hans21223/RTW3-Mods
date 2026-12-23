@@ -154,6 +154,15 @@ class DesignerTests(unittest.TestCase):
         world.call(world.at["click"], FORM, BOX)
         self.assertEqual((world.get(SHIP+0x9DF, 1), world.get(SHIP2+0x9DF, 1)), (1, 1))
 
+    def test_jet_capable_checkbox_click_preserves_ski_jump_when_ticked_and_clears_when_unticked(self):
+        for initial, checked, expected in ((3, 1, 3), (0, 1, 1), (3, 0, 0), (1, 0, 0)):
+            world = World(); world.design(deck=1, jet=initial)
+            sp = STACK+0x8000
+            for name, value in (("EAX", checked), ("ESI", SHIP), ("ESP", sp)):
+                world.vm.reg_write(globals()["UC_X86_REG_"+name], value)
+            world.vm.emu_start(0x5EF2BD, 0x5EF2C3, count=5000)
+            self.assertEqual(world.get(SHIP+0x9DF, 1), expected, (initial, checked))
+
 
 class VtolTests(unittest.TestCase):
     def run_site(self, name, jet, role, owned):

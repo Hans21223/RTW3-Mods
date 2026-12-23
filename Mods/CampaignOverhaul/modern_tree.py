@@ -288,7 +288,7 @@ NUCLEAR_SPARE = 100
 THORIUM = (43, 130)
 INTEGRATED_POWER = (2313, 50)          # gas turbine spare % with integrated electric drive (else 25); extra generators
 AESA = (2318, 1998, 120)               # research, first hull year, % of Aegis: search radar class 7 (modern_sensors)
-GUIDED_TORPEDOES = (2319, 250)         # research, hit distance % for torpedoes a nation's ships fire (modern_combat)
+GUIDED_TORPEDOES = (2319, 150)         # research, hit distance % for torpedoes a nation's ships fire (modern_combat)
 GUIDED_SHELLS = (2320, 6, 200)         # research, largest calibre in inches, hit chance % (modern_combat)
 HEAVY_GUIDED_SHELLS = (2322, 150)      # research, hit chance % for guns over GUIDED_SHELLS calibre (modern_combat)
 # modern_recon: (research, missile types low-high, range %): SSM types 4-6, medium/heavy SAM types 1-2.

@@ -25,7 +25,7 @@ Part of the modern-research adapter; imported lazily.
 import hashlib
 import struct
 import modern_tree as tree
-from modern_extension import SPARE_SHIFT, SEARAM_SHIFT, GUN_MISSILE_SHIFT, RAM_BIT, ATT_SHIFT
+from modern_extension import SPARE_SHIFT, SEARAM_SHIFT, GUN_MISSILE_SHIFT, RAM_BIT, ATT_SHIFT, LASERS_MASK
 
 BASE = 0x301000
 MOUNTS = dict(   # chances in percent: one mount, each more mount, the cap
@@ -53,10 +53,15 @@ CONTROLS = ("searam", "gun_missile", "spare", "ram", "att")   # each: sync, crea
 CONTROL_ROOM = dict(sync=0x100, create=0xB0, label=0x80, change=0xE0)
 TOPSIDE_SITE, TOPSIDE_ORIGINAL = 0x94B6B7, "8b45fce8d90d0000"   # mov eax,[ebp-4]; call GetTopsidePoints
 SUPER_TOPSIDE_SITE, SUPER_TOPSIDE_ORIGINAL = 0x94A41C, "833e000f8eb2000000"   # cmp dword [esi],0; jle +0xB2
+# TdlgShipStatus: right after lbLAA (+0x69C) is filled with "{N} CIWS mounts" / "{N} LAA" / "", hook the unconditional
+# SetText(lbSAM, "") call at 0x6D693E (EBX=form, ESI=ship) to append SeaRAM / GM-CIWS / Laser / ATT counts to lbLAA.
+SHIP_STATUS_PD_SITE, SHIP_STATUS_PD_ORIGINAL = 0x6D693E, "e85db3d7ff"
 WINDOW = (0x94B6B7, 0x17, "59fbf83f629df24900a573132b29bb284cb9f4b6ee33672c679591afc6090d9f")   # to the flag store
 SUPER_TOPSIDE_WINDOW = (0x94A41C, 0x18, "0af07027f7acc61cbe5afdf1884690c4c6b195f85b53d2ae52d45c9e5a208e01")
-NATIVE = dict(topside_points=0x94C498, topside_back=0x94B6BF, cat3=0x30C694,
+SHIP_STATUS_PD_WINDOW = (0x6D6936, 0x11, "5f144b28d2c46f021d7ae98ed7bfaf4494744489e49a34350742c7e2b066b530")
+NATIVE = dict(topside_points=0x94C498, topside_back=0x94B6BF, cat3=0x30C694, ustr_cat=0x30C63C, get_text=0x451C50,
               super_topside_pos=0x94A425, super_topside_le=0x94A4D7)
+SHIP_STATUS_FIELDS = dict(lb_laa=0x69C, globe=0x5BC, left=0x50, hint=0x90, set_auto_size=0x94)
 S, G = MOUNTS["searam"], MOUNTS["gun_missile"]
 TEXT = dict(
     searam_caption="SeaRAM",
@@ -86,7 +91,8 @@ TEXT = dict(
     missiles=".   Missiles: SeaRAM ", gm=", gun-missile ", topside="Point defence: ",
     searam_shot=" Incoming missile shot down by SeaRAM.",
     gun_missile_shot=" Incoming missile shot down by gun-missile CIWS.",
-    gun_missile_gun_shot=" Incoming missile shot down by gun-missile CIWS guns.")
+    gun_missile_gun_shot=" Incoming missile shot down by gun-missile CIWS guns.",
+    status_sep=", ", status_searam=" SeaRAM", status_gm=" GM-CIWS", status_laser=" Laser", status_att=" ATT")
 # Offsets in the first code page: entry points other modules call, and battle data.
 OFFSETS = dict(layer=0x0, weight=0x300, ram_sam=0x4C0, sync=0x500, channel=0x540, ram_kind=0x544)
 
@@ -107,14 +113,20 @@ def discover(blob, base, normalized):
     sat, ssize, sdigest = SUPER_TOPSIDE_WINDOW
     if hashlib.sha256(normalized[sat-BASE:sat-BASE+ssize]).hexdigest() != sdigest:
         raise ValueError("Point defence refuses changed native code in GetTopsideLoad mount scorer.")
+    pat, psize, pdigest = SHIP_STATUS_PD_WINDOW
+    if hashlib.sha256(normalized[pat-BASE:pat-BASE+psize]).hexdigest() != pdigest:
+        raise ValueError("Point defence refuses changed native code in TdlgShipStatus CIWS label.")
     delta = base-BASE
     if blob[TOPSIDE_SITE-BASE:TOPSIDE_SITE-BASE+8].hex() != TOPSIDE_ORIGINAL:
         raise ValueError("Unsupported topside load code.")
     if blob[SUPER_TOPSIDE_SITE-BASE:SUPER_TOPSIDE_SITE-BASE+9].hex() != SUPER_TOPSIDE_ORIGINAL:
         raise ValueError("Unsupported mount topside load code.")
+    if blob[SHIP_STATUS_PD_SITE-BASE:SHIP_STATUS_PD_SITE-BASE+5].hex() != SHIP_STATUS_PD_ORIGINAL:
+        raise ValueError("Unsupported TdlgShipStatus CIWS label hook site.")
     info = {k: v+delta for k, v in NATIVE.items()}
     info["topside"] = TOPSIDE_SITE+delta
     info["super_topside"] = SUPER_TOPSIDE_SITE+delta
+    info["ship_status_pd"] = SHIP_STATUS_PD_SITE+delta
     return info
 
 
@@ -129,7 +141,8 @@ def build(page, info, railgun_info, railgun_page, ext):
     n, r, F, V = info, railgun_info, railgun.FORM, railgun.VCL
     at = addresses(page)
     at.update(attempt_sam=page+0x280, attempt_gun=page+0x2C0, topside=page+0x400, readout=page+0x580,
-              create_readout=page+0x800, super_topside=page+0x880, find=railgun_page+railgun.FIND, scale=railgun_page+railgun.SCALE,
+              create_readout=page+0x800, super_topside=page+0x880, ship_status_pd=page+0x900,
+              find=railgun_page+railgun.FIND, scale=railgun_page+railgun.SCALE,
               laser_layer=railgun_page+railgun.LASER_LAYER, sam_stands=railgun_page+railgun.SAM_STANDS,
               gun_stands=railgun_page+railgun.GUN_STANDS)
     base, R = page+0x1000, CONTROL_ROOM
@@ -139,7 +152,7 @@ def build(page, info, railgun_info, railgun_page, ext):
         base += sum(R.values())
     assert base <= page+0x2000
     texts, blocks = {}, []
-    areas = [(page+0x2000, page+0x3000), (page+0x880, page+0x1000)]   # after the code
+    areas = [(page+0x2000, page+0x3000), (page+0xC00, page+0x1000)]   # after the code
     offset, end = areas.pop(0)
     for key, text in TEXT.items():
         body = literal(text)
@@ -425,8 +438,51 @@ def build(page, info, railgun_info, railgun_page, ext):
     c.emit(b"\x8b\xc6\x5e\x5b\xc3")
     code["create_readout"] = c.finish()
 
+    # ship_status_pd: replaces SetText(lbSAM, '') at 0x6D693E (EBX=TdlgShipStatus, ESI=TShip).
+    # Runs original SetText, then if ship has SeaRAM / GM-CIWS / Lasers / ATT in modern_extension [ext+0],
+    # appends their counts to lbLAA (+0x69C), mirrors Caption -> Hint, enables ShowHint, and clamps Width to aDisplayGlobe.
+    SF = SHIP_STATUS_FIELDS
+    pd_status_mask = ((MOUNTS["searam"]["mask"] << SEARAM_SHIFT) | (MOUNTS["gun_missile"]["mask"] << GUN_MISSILE_SHIFT)
+                      | LASERS_MASK | (ATT["mask"] << ATT["shift"]))
+    c = Code(at["ship_status_pd"])
+    c.branch(b"\xe8", r["set_text"])                                                      # original lbSAM.SetText(nil)
+    c.emit(b"\x55\x8b\xec\x6a\x00\x6a\x00\x53\x56\x57")                                   # [ebp-4]=line, [ebp-8]=num
+    c.emit(b"\x85\xf6"); c.branch(b"\x0f\x84", "done")
+    c.emit(b"\x8b\xc6"); c.branch(b"\xe8", ext); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", "done")
+    c.emit(b"\x8b\x38\xf7\xc7"); c.u32(pd_status_mask); c.branch(b"\x0f\x84", "done")     # EDI = ext data dword
+    c.emit(b"\x8b\x83"); c.u32(SF["lb_laa"]); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", "done")
+    c.emit(b"\x8d\x55\xfc"); c.branch(b"\xe8", n["get_text"])                             # line := lbLAA.Caption
+    for key, shift, mask in (("status_searam", SEARAM_SHIFT, MOUNTS["searam"]["mask"]),
+                             ("status_gm", GUN_MISSILE_SHIFT, MOUNTS["gun_missile"]["mask"]),
+                             ("status_laser", 0, LASERS_MASK),
+                             ("status_att", ATT["shift"], ATT["mask"])):
+        c.emit(b"\x8b\xc7")
+        if shift: c.emit(b"\xc1\xe8" + bytes([shift]))
+        c.emit(b"\x25"); c.u32(mask); c.branch(b"\x0f\x84", "skip_" + key)
+        c.emit(b"\x8d\x55\xf8"); c.branch(b"\xe8", r["int_to_str"])                       # num := IntToStr(count)
+        c.emit(b"\x83\x7d\xfc\x00"); c.branch(b"\x0f\x84", "nosep_" + key)
+        c.emit(b"\x8d\x45\xfc\xba"); c.u32(texts["status_sep"]); c.branch(b"\xe8", n["ustr_cat"])
+        c.mark("nosep_" + key)
+        c.emit(b"\x8d\x45\xfc\x8b\x55\xf8"); c.branch(b"\xe8", n["ustr_cat"])
+        c.emit(b"\x8d\x45\xfc\xba"); c.u32(texts[key]); c.branch(b"\xe8", n["ustr_cat"])
+        c.mark("skip_" + key)
+    c.emit(b"\x8b\x83"); c.u32(SF["lb_laa"]); c.emit(b"\x8b\x55\xfc"); c.branch(b"\xe8", r["set_text"])
+    c.emit(b"\x8b\x83"); c.u32(SF["lb_laa"]); c.emit(b"\xb2\x01"); c.branch(b"\xe8", r["set_show_hint"])
+    c.emit(b"\x8b\x83"); c.u32(SF["lb_laa"]); c.emit(b"\x8d\x80"); c.u32(SF["hint"])
+    c.emit(b"\x8b\x55\xfc"); c.branch(b"\xe8", r["assign"])                               # lbLAA.Hint := line
+    # Clamp lbLAA width so long PD lists never bleed over aDisplayGlobe (+0x5BC)
+    c.emit(b"\x8b\x83"); c.u32(SF["globe"]); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", "cleanup")
+    c.emit(b"\x8b\x8b"); c.u32(SF["lb_laa"])
+    c.emit(b"\x8b\x50" + bytes([SF["left"]]) + b"\x2b\x51" + bytes([SF["left"]]) + b"\x83\xea\x04")
+    c.emit(b"\x83\xfa\x28"); c.branch(b"\x0f\x8d", "laa_w_ok"); c.emit(b"\xba\x28\x00\x00\x00")
+    c.mark("laa_w_ok"); c.emit(b"\x52\x8b\xc1\x33\xd2\x8b\x08\xff\x91"); c.u32(SF["set_auto_size"])
+    c.emit(b"\x5a\x8b\x83"); c.u32(SF["lb_laa"]); c.branch(b"\xe8", r["set_width"])
+    c.mark("cleanup"); c.emit(b"\x8d\x45\xf8\xba\x02\x00\x00\x00"); c.branch(b"\xe8", r["clear_n"])
+    c.mark("done"); c.emit(b"\x5f\x5e\x5b\x8b\xe5\x5d\xc3")
+    code["ship_status_pd"] = c.finish()
+
     limits = dict(layer=0x280, attempt_sam=0x40, attempt_gun=0x40, weight=0x100, topside=0xC0, ram_sam=0x40, sync=0x40,
-                  readout=0x280, create_readout=0x80, super_topside=0x60)
+                  readout=0x280, create_readout=0x80, super_topside=0x60, ship_status_pd=0x300)
     for name in CONTROLS:
         limits.update({name+"_sync": R["sync"], "create_"+name: R["create"], "create_"+name+"_label": R["label"],
                        name+"_change": R["change"]})
@@ -438,5 +494,7 @@ def build(page, info, railgun_info, railgun_page, ext):
     plans = [patch("Point defence: topside", n["topside"], bytes.fromhex(TOPSIDE_ORIGINAL),
                    b"\xe9"+struct.pack("<i", at["topside"]-n["topside"]-5)+b"\x90"*3),
              patch("Point defence: super_heavy_topside", n["super_topside"], bytes.fromhex(SUPER_TOPSIDE_ORIGINAL),
-                   b"\xe9"+struct.pack("<i", at["super_topside"]-n["super_topside"]-5)+b"\x90"*4)]
+                   b"\xe9"+struct.pack("<i", at["super_topside"]-n["super_topside"]-5)+b"\x90"*4),
+             patch("Point defence: ship_status_pd", n["ship_status_pd"], bytes.fromhex(SHIP_STATUS_PD_ORIGINAL),
+                   b"\xe8"+struct.pack("<i", at["ship_status_pd"]-n["ship_status_pd"]-5))]
     return blocks, plans

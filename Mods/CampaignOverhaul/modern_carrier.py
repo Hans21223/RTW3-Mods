@@ -73,6 +73,7 @@ WINDOWS = (
     (0x97D068, 0x20, "8b9c0bf8e427687f28a49ba514bed3d9c98b8ab21a02d8fa58e371baa27c942b"),   # SAMs against aircraft: the end
     (0x977788, 0x7F, "694d93e42719ceea820794b7531198dc6985c9ee2cd572b8b1ef060a12eae9b6"),   # nearest enemy air formation
     (0x9754DB, 0x71, "380762d6905666a62e88fd0a2bfdc66314dd822c1cd5cad00b3ab46cf58b4675"),   # radar CAP scramble loop
+    (0x5EF2A0, 0x34, "e6c7d5e01069d24c0c130a82f443cdb4063644cfa999cd020414fa6fcb110e62"),   # cbJetCapableClick
 )
 # Native routines: designer (as modern_railgun), save/load helpers, research.
 NATIVE = dict(has_research=0x729FA4, nation=0x750040, message=0x4D7124, recompute=0x9395F8, update=0x5CCB88,
@@ -80,6 +81,8 @@ NATIVE = dict(has_research=0x729FA4, nation=0x750040, message=0x4D7124, recomput
               set_width=0x450F5C, set_height=0x450F90, set_show_hint=0x451DCC, checkbox_vmt=0x46EF68,
               ini_bool_writer=0x845BB4, ini_int_writer=0x845C68, ini_bool_reader=0x846F2C, ini_int_reader=0x846B48,
               big_bool_writer=0x586DF0, big_int_writer=0x586EA4, big_bool_reader=0x58738C, big_int_reader=0x586FC8,
+              list_bool_writer=0x94C64C, list_int_writer=0x94C698, list_bool_reader=0x94D478, list_int_reader=0x94D4EC,
+              jet_click_back=0x5EF2C3,
               space_back=0x82AA7E, space_ok=0x82AA8B, unit_back=0x631074, unit_ok=0x631097,
               type_back=0x633F6D, type_ok=0x633F8D, stobar_penalty=0x82AA4C, stobar_skip=0x82AA64,
               ai_back=0x9579DB, dec_min=0x587744, av_ok=0x97D4DD, av_refuse=0x97D4B7, add_role=0x628CAC,
@@ -98,14 +101,17 @@ KEYS = (("design_save", 0x93F7D4, "ini_bool_writer", "ini_int_writer"),
         ("design_load", 0x942855, "ini_bool_reader", "ini_int_reader"),
         ("design_load2", 0x8ED64D, "ini_bool_reader", "ini_int_reader"),
         ("ship_save", 0x8228FE, "big_bool_writer", "big_int_writer"),
-        ("ship_load", 0x82488F, "big_bool_reader", "big_int_reader"))
+        ("ship_load", 0x82488F, "big_bool_reader", "big_int_reader"),
+        ("design_list_save", 0x94CABC, "list_bool_writer", "list_int_writer"),
+        ("design_list_load", 0x94D885, "list_bool_reader", "list_int_reader"))
 # VTOL sites: cmp byte [carrier+0F3h],0 / jne ok (9 bytes); carrier and air unit registers (ModRM r/m codes).
 SITES = (("space", 0x82AA75, 9), ("unit", 0x63106B, 9), ("type", 0x633F64, 9),
          ("stobar", 0x82AA43, 9), ("ai", 0x9579D4, 7),    # heavy jets' deck slots; AI designer after its jet block
          ("av_rule", 0x97D4B2, 5), ("request_list", 0x628D74, 9), ("request_role", 0x6288E0, 5),
          ("request_store", 0x628919, 6), ("role_name", 0x97025A, 9), ("request_done", 0x7EBF87, 5),
          ("types_role", 0x61988C, 7), ("item_role", 0x62B92D, 7), ("ready_role", 0x7EB9F5, 7), ("none_role", 0x7EBBE4, 7),
-         ("sam_air", 0x97D077, 7), ("prototype_nil", 0x7EB90E, 9), ("cap_scramble", 0x9754DB, 5))
+         ("sam_air", 0x97D077, 7), ("prototype_nil", 0x7EB90E, 9), ("cap_scramble", 0x9754DB, 5),
+         ("jet_click", 0x5EF2BD, 6))
 CALLS = ("request_role", "request_done", "types_role", "item_role", "ready_role", "none_role")   # call sites
 # The battle's HasSpecialSquadron(EAX carrier) calls, by the squadron they need (the rescue call stays native).
 AEW, EW = 1, 2
@@ -184,7 +190,8 @@ def build(page, info, uav_request=None, aew=None):
               unit=page+0x3C0, type=page+0x400, stobar=page+0x440, ai=page+0x480, av_rule=page+0x540,
               request_list=page+0x580, request_role=page+0x600, request_store=page+0x640, role_name=page+0x6A0,
               request_done=page+0x6E0, types_role=page+0x720, item_role=page+0x728, role_of=page+0x730,
-              ready_role=page+0x760, none_role=page+0x760, prototype_nil=page+0x780, texts=page+0x800, has_special=page+HAS_SPECIAL,
+              ready_role=page+0x760, none_role=page+0x760, prototype_nil=page+0x780, jet_click=page+0x7A0,
+              texts=page+0x800, has_special=page+HAS_SPECIAL,
               has_aew=page+0xCE0, has_ew=page+0xCF0, sam_air=page+0xD00, cap_scramble=page+0xAE0,
               ski_weight=page+SKI_WEIGHT, sead_last=page+0xFF8)
     texts, blocks, offset = {}, [], at["texts"]
@@ -449,6 +456,12 @@ def build(page, info, uav_request=None, aew=None):
     c = Code(at["prototype_nil"]); c.emit(b"\x85\xdb"); c.branch(b"\x0f\x84", n["prototype_skip"])
     c.emit(b"\x55\x8b\x43\x04"); c.branch(b"\xe8", n["name_taken"]); c.branch(b"\xe9", n["prototype_back"])
     code["prototype_nil"] = c.finish()
+    # cbJetCapableClick (0x5EF2BD, ESI design, AL checked): unticking clears both jet capable and ski jump; ticking
+    # sets bit 0 while preserving SKI_BIT (bit 1) so opening/refreshing a refit design never strips the ski jump.
+    c = Code(at["jet_click"]); c.emit(b"\x84\xc0"); c.branch(b"\x0f\x84", "clear")
+    c.emit(b"\x80\x8e"); c.u32(0x9DF); c.emit(b"\x01"); c.branch(b"\xe9", n["jet_click_back"])
+    c.mark("clear"); c.emit(b"\xc6\x86"); c.u32(0x9DF); c.emit(b"\x00"); c.branch(b"\xe9", n["jet_click_back"])
+    code["jet_click"] = c.finish()
     # Radar CAP scramble loop (0x9754DB, EBX carrier, [EBP-4] force, ESI ship loop counter):
     # Check carrier can launch and force CAP density percent > 0 up front, then sum this carrier's total fighters
     # ([esp+0]) and active CAP ([esp+4]) reusing the single GetAircraftCount(0x0E) call, find one ready fighter

@@ -665,21 +665,22 @@ class InvasionGuardTests(unittest.TestCase):
 
 
 class ShipStatusSamWrapTests(unittest.TestCase):
-    """TdlgShipStatus lbSAM word-wrap + hover tooltip fix across 96/150/200% DPI."""
-    def test_sam_label_wraps_and_mirrors_caption_to_hint_across_dpis(self):
+    """TdlgShipStatus lbSAM word-wrap + lbASW..lbMines non-overlapping shift + hover tooltip across 96/150/200% DPI."""
+    def test_sam_label_wraps_shifts_below_idempotently_and_mirrors_hint(self):
         blob = (HERE/"native-designer-inspection.text.bin").read_bytes()
         info = qol.discover(blob, 0x301000)
         self.assertEqual(info["sam_wrap"]["site"], 0x6D6AEC)
+        self.assertEqual(info["sam_wrap"]["set_top"], 0x450F24)
         CODE, STUBS, DATA, STACK = 0x100000, 0x200000, 0x300000, 0x400000
         BACK = STUBS + 0x200
         stubs = dict(set_text=STUBS+0x00, get_text=STUBS+0x10, set_word_wrap=STUBS+0x20,
-                     set_show_hint=STUBS+0x30, ustr_asg=STUBS+0x40, ustr_clr=STUBS+0x50)
-        vmt_auto, vmt_bounds = STUBS+0x60, STUBS+0x70
+                     set_show_hint=STUBS+0x30, set_top=STUBS+0x40, ustr_asg=STUBS+0x50, ustr_clr=STUBS+0x60)
+        vmt_auto, vmt_bounds = STUBS+0x70, STUBS+0x80
         test_info = dict(sam_wrap=stubs)
         code = qol.sam_wrap_thunk(CODE, test_info)
         self.assertLessEqual(len(code), 0x200)
         F = qol.SAM_WRAP_FIELDS
-        caption_text = "32 H SAM, 16 M SAM, 32 L SAM"
+        caption_text = "16 H SAM, 32 M SAM, 32 L SAM"
 
         for scale in (1.0, 1.5, 2.0):
             vm = Uc(UC_ARCH_X86, UC_MODE_32)
@@ -688,8 +689,10 @@ class ShipStatusSamWrapTests(unittest.TestCase):
             vm.mem_write(CODE, code)
             put = lambda a, v: vm.mem_write(a, (v & 0xFFFFFFFF).to_bytes(4, "little"))
             get = lambda a: struct.unpack("<i", vm.mem_read(a, 4))[0]
-            form, lb_sam, lb_ssm, lb_torps, globe, vmt, str_buf = (
-                DATA+0x100, DATA+0x1000, DATA+0x1200, DATA+0x1400, DATA+0x1600, DATA+0x1800, DATA+0x2000
+            form = DATA + 0x100
+            lb_sam, lb_ssm, lb_asw, lb_t1, lb_t2, lb_mines, globe, vmt, str_buf = (
+                DATA+0x1000, DATA+0x1100, DATA+0x1200, DATA+0x1300, DATA+0x1400, DATA+0x1500,
+                DATA+0x1600, DATA+0x1800, DATA+0x2000
             )
             raw_str = struct.pack("<HHiI", 1200, 2, -1, len(caption_text)) + caption_text.encode("utf-16-le") + b"\0\0"
             vm.mem_write(str_buf, raw_str)
@@ -697,13 +700,22 @@ class ShipStatusSamWrapTests(unittest.TestCase):
             put(vmt + F["set_auto_size"], vmt_auto)
             put(vmt + F["set_bounds"], vmt_bounds)
             put(lb_sam, vmt)
+            put(form + F["lb_ssm"], lb_ssm)
             put(form + F["lb_sam"], lb_sam)
-            put(form + F["lb_torps"], lb_torps)
+            put(form + F["lb_asw"], lb_asw)
+            put(form + F["lb_torps1"], lb_t1)
+            put(form + F["lb_torps2"], lb_t2)
+            put(form + F["lb_mines"], lb_mines)
             put(form + F["globe"], globe)
-            sam_l, sam_t = int(round(6 * scale)), int(round(159 * scale))
-            torp_t, globe_l = int(round(191 * scale)), int(round(152 * scale))
+            sam_l = int(round(6 * scale))
+            ssm_t, sam_t = int(round(144 * scale)), int(round(159 * scale))
+            asw_t, t1_t, t2_t, mines_t, fc_t = (int(round(y * scale)) for y in (175, 191, 207, 223, 255))
+            globe_l = int(round(152 * scale))
+            put(lb_ssm + F["top"], ssm_t)
             put(lb_sam + F["left"], sam_l); put(lb_sam + F["top"], sam_t)
-            put(lb_torps + F["top"], torp_t); put(globe + F["left"], globe_l)
+            put(lb_asw + F["top"], asw_t); put(lb_t1 + F["top"], t1_t)
+            put(lb_t2 + F["top"], t2_t); put(lb_mines + F["top"], mines_t)
+            put(globe + F["left"], globe_l)
 
             calls = []
             def hook(uc, addr, size, _):
@@ -718,6 +730,9 @@ class ShipStatusSamWrapTests(unittest.TestCase):
                     calls.append(("SetWordWrap", eax, edx & 0xFF))
                 elif addr == stubs["set_show_hint"]:
                     calls.append(("SetShowHint", eax, edx & 0xFF))
+                elif addr == stubs["set_top"]:
+                    put(eax + F["top"], edx)
+                    calls.append(("SetTop", eax, edx))
                 elif addr == vmt_bounds:
                     h, w = get(esp+4), get(esp+8)
                     calls.append(("SetBounds", eax, edx, ecx, w, h))
@@ -737,22 +752,45 @@ class ShipStatusSamWrapTests(unittest.TestCase):
                 uc.reg_write(UC_X86_REG_ESP, esp + pop)
 
             vm.hook_add(UC_HOOK_CODE, hook, begin=STUBS, end=STUBS+0x100)
-            sp = STACK + 0x8000
-            put(sp, BACK)
-            vm.reg_write(UC_X86_REG_ESP, sp)
-            vm.reg_write(UC_X86_REG_EBP, STACK + 0x9000)
-            vm.reg_write(UC_X86_REG_EBX, form)
-            vm.reg_write(UC_X86_REG_EAX, lb_ssm)
-            vm.reg_write(UC_X86_REG_EDX, 0)
-            vm.emu_start(CODE, BACK, count=10000)
-            self.assertEqual(vm.reg_read(UC_X86_REG_EIP), BACK)
-            self.assertEqual(vm.reg_read(UC_X86_REG_EBX), form)
+            def invoke():
+                calls.clear()
+                sp = STACK + 0x8000
+                put(sp, BACK)
+                vm.reg_write(UC_X86_REG_ESP, sp)
+                vm.reg_write(UC_X86_REG_EBP, STACK + 0x9000)
+                vm.reg_write(UC_X86_REG_EBX, form)
+                vm.reg_write(UC_X86_REG_EAX, lb_ssm)
+                vm.reg_write(UC_X86_REG_EDX, 0)
+                vm.emu_start(CODE, BACK, count=10000)
+                self.assertEqual(vm.reg_read(UC_X86_REG_EIP), BACK)
+                self.assertEqual(vm.reg_read(UC_X86_REG_EBX), form)
+
+            # First open: shifts lbASW..lbMines down so lbSAM has 2 clean lines above lbASW, below lbFC
+            invoke()
+            row = max(14, sam_t - ssm_t)
+            extra = (sam_t + 2 * row + 2) - asw_t
+            self.assertGreater(extra, 0)
+            self.assertEqual(get(lb_asw + F["top"]), asw_t + extra)
+            self.assertEqual(get(lb_t1 + F["top"]), t1_t + extra)
+            self.assertEqual(get(lb_t2 + F["top"]), t2_t + extra)
+            self.assertEqual(get(lb_mines + F["top"]), mines_t + extra)
+            self.assertLessEqual(get(lb_mines + F["top"]) + row, fc_t)
+            exp_h = (asw_t + extra) - sam_t - 2
+            self.assertEqual(exp_h, 2 * row)
+            self.assertLess(sam_t + exp_h, get(lb_asw + F["top"]))
             self.assertIn(("SetText", lb_ssm, 0), calls)
             self.assertIn(("SetAutoSize", lb_sam, 0), calls)
             self.assertIn(("SetWordWrap", lb_sam, 1), calls)
             self.assertIn(("SetShowHint", lb_sam, 1), calls)
-            self.assertIn(("SetBounds", lb_sam, sam_l, sam_t, globe_l - sam_l - 4, torp_t - sam_t - 2), calls)
+            self.assertIn(("SetBounds", lb_sam, sam_l, sam_t, globe_l - sam_l - 4, exp_h), calls)
             self.assertEqual(get(lb_sam + F["hint"]), cap_ptr)
+
+            # Second open on the same form instance: 100% idempotent (zero SetTop calls, identical bounds)
+            invoke()
+            self.assertFalse(any(c[0] == "SetTop" for c in calls))
+            self.assertEqual(get(lb_asw + F["top"]), asw_t + extra)
+            self.assertEqual(get(lb_mines + F["top"]), mines_t + extra)
+            self.assertIn(("SetBounds", lb_sam, sam_l, sam_t, globe_l - sam_l - 4, exp_h), calls)
 
 
 if __name__=="__main__":unittest.main(verbosity=2)

@@ -28,7 +28,7 @@ AEGIS = dict(radar_class=6, range=40000, chance=55, sighting=38000, name="Phased
 # observer also halves enemy stealth.
 AESA_ID, AESA_HULL_YEAR, AESA_PERCENT = tree.AESA
 AESA = dict(radar_class=7, range=AEGIS["range"]*AESA_PERCENT//100, chance=AEGIS["chance"]*AESA_PERCENT//100,
-            sighting=AEGIS["sighting"]*AESA_PERCENT//100, weight=200, name="AESA phased-array search")
+            sighting=AEGIS["sighting"]*AESA_PERCENT//100, weight=300, name="AESA phased-array search")
 AESA_AGE_TEXT = (f"AESA radar (radar limit 7) needs a hull laid down from {AESA_HULL_YEAR}. "
                  "The limit stays at 6; design a new class to fit it.")
 WEIGHT_WINDOW = (0x950A60, 0x46, "8e22ed33185de777a179befbda60cc62e8bbffd9baa16b2abf7cfab4e1f478f1")   # GetRadarWeight

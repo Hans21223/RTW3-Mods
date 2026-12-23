@@ -30,6 +30,8 @@ import point_defence
 
 BASE = 0x301000
 ATT_YARDS, ATT_CHANCE, ATT_STEP, ATT_CAP = 1500, 40, 10, 60
+NOISEMAKER_TECH, NOISEMAKER_CHANCE = 1123, 15         # Towed array sonar (1960): 15% baseline towed noisemaker
+DIGITAL_NOISEMAKER_TECH, DIGITAL_NOISEMAKER_BONUS = 1140, 5  # Digital passive sonar (1980): +5% (20% baseline)
 ENGAGED_SLOTS = 64
 SUB_SPEED, NUCLEAR_SPEED, HOLD_PERCENT, MAX_MINUTES, HEAR_YARDS = 8, 20, 66, 10, 12000
 ERA_SUB = ((1920, 3, 5000), (1940, 5, 8000))   # before year -> (knots, hearing yards); 1940+ uses SUB_SPEED/HEAR_YARDS
@@ -38,7 +40,7 @@ LISTEN = ((1107, 1000), (1113, 2000), (1122, 3000), (1140, 4000))   # hydrophone
 YARDS_PER_KNOT_MINUTE = (2025, 60)       # a knot is 2,025 yards an hour
 SUB = dict(name=4, side=8, state=0x10, position=0x14, icon=0x20, torpedo_range=0x40)   # battle TSubmarine (combat + map-icon pos)
 OUT = 0x7FFFFFFF                          # its state when it is out of the fight
-SHIP = dict(side=0xA55, kind=0x9D3, position=0xA1C, out=0xA9F)
+SHIP = dict(side=0xA55, kind=0x9D3, position=0xA1C, out=0xA9F, speed=0xA48)
 NEUTRAL, LAND = 3, 12
 SITES = (("homing", 0x925BEF, "8bc3e8eaffffff"),      # MoveMe: mov eax,ebx; call IsMissile
          ("sub_launch", 0x8766B9, "8b43143b463c"),     # FireSubTorpedo: mov eax,[ebx+14h]; cmp eax,[esi+3Ch]
@@ -110,7 +112,7 @@ def build(page, info, combat_page, ext, side_nation, is_kind, sonar=None):
     at = dict(homing=page, att=page+OFFSETS["att"], sub_launch=page+0x300, submarines=page+0x380, era=page+0x390, move=page+0x400,
               targets=page+0x800, engaged=page+0xA00, engaged_cursor=page+0xC00, last_minute=page+0xC04,
               elapsed=page+0xC08, era_hear=page+0xC0C, era_speed=page+0xC10, draw_flag=page+0xC14, frame_draw=page+0x240, text=page+0xC40,
-              sub_draw_head=page+0xCC8, sub_draw_tail=page+0xCE4, seen=page+0x780, detected=page+0xD00,
+              sub_draw_head=page+0xCC8, sub_draw_tail=page+0xCE4, seen=page+0x780, detected=page+0xD00, decoy_chance=str_base+0x400,
               asw_log=page+0xF00, asw_kill=page+0xF70, asw_evade=page+0xFB0)
     torpedoes, cursor = combat_page+combat.TORPEDOES, combat_page+combat.CURSOR
     slots, code = combat.TORPEDO_SLOTS, {}
@@ -123,9 +125,37 @@ def build(page, info, combat_page, ext, side_nation, is_kind, sonar=None):
     c.mark("scan"); c.emit(b"\x39\x1a"); c.branch(b"\x0f\x84", "found"); c.emit(b"\x83\xc2\x04\x49"); c.branch(b"\x0f\x85", "scan")
     c.branch(b"\xe9", n["straight"])
     c.mark("found"); c.emit(b"\x8b\xb2"); c.u32(delta & 0xFFFFFFFF); c.emit(b"\x85\xf6"); c.branch(b"\x0f\x84", n["straight"])
+    # Towed noisemaker: once per homing torpedo, if the target is underway (speed > 0) it has a spoof chance of 15% with
+    # Towed array sonar (1123), 20% with Digital passive sonar (1140). A spoof breaks the lock (targets[slot] := 0).
+    c.emit(b"\xf7\xc6\x01\x00\x00\x00"); c.branch(b"\x0f\x84", "nixie_chk")
+    c.emit(b"\x83\xe6\xfe"); c.branch(b"\xe9", "check_afloat")                     # already rolled decoy: strip bit 0
+    c.mark("nixie_chk")
+    c.emit(b"\x83\xbe"); c.u32(SHIP["speed"]); c.emit(b"\x00"); c.branch(b"\x0f\x8e", "check_afloat")
+    c.emit(b"\x52"); c.branch(b"\xe8", at["decoy_chance"]); c.emit(b"\x5a\x85\xc0"); c.branch(b"\x0f\x84", "check_afloat")
+    c.emit(b"\x52\x50\xb8\x64\x00\x00\x00"); c.branch(b"\xe8", n["random"]); c.emit(b"\x59\x5a")
+    c.emit(b"\x3b\xc1"); c.branch(b"\x0f\x8d", "nixie_miss")
+    c.emit(b"\xc7\x82"); c.u32(delta & 0xFFFFFFFF); c.u32(0); c.branch(b"\xe9", n["straight"])   # spoofed: break lock!
+    c.mark("nixie_miss"); c.emit(b"\x83\x8a"); c.u32(delta & 0xFFFFFFFF); c.emit(b"\x01")        # mark bit 0 tried
+    c.mark("check_afloat")
     c.emit(b"\x8b\xc6"); c.branch(b"\xe8", n["afloat"]); c.emit(b"\x84\xc0"); c.branch(b"\x0f\x84", n["straight"])
     c.branch(b"\xe9", n["aim"])                                                          # ESI target: aim at it
     code["homing"] = c.finish()
+
+    # decoy_chance(ESI target ship) -> EAX spoof % (0, 15 or 20). Clobbers EAX/ECX/EDX; preserves EBX/ESI/EDI/EBP.
+    c = Code(at["decoy_chance"])
+    c.emit(b"\x6a\x00")                                                            # [esp] = chance (0)
+    c.emit(b"\xa1"); c.u32(n["main"]); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", "done")
+    c.emit(b"\x8b\x00\x85\xc0"); c.branch(b"\x0f\x84", "done")
+    c.emit(b"\x8b\x56\x14"); c.branch(b"\xe8", n["nation"]); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", "done")
+    c.emit(b"\x50\xba"); c.u32(NOISEMAKER_TECH); c.branch(b"\xe8", n["has_research"])
+    c.emit(b"\x84\xc0"); c.branch(b"\x0f\x84", "pop_nat")
+    c.emit(b"\x83\x44\x24\x04"+bytes([NOISEMAKER_CHANCE]))                         # +15% baseline towed noisemaker
+    c.emit(b"\x8b\x04\x24\xba"); c.u32(DIGITAL_NOISEMAKER_TECH); c.branch(b"\xe8", n["has_research"])
+    c.emit(b"\x84\xc0"); c.branch(b"\x0f\x84", "pop_nat")
+    c.emit(b"\x83\x44\x24\x04"+bytes([DIGITAL_NOISEMAKER_BONUS]))                  # +5% -> 20% with digital sonar
+    c.mark("pop_nat"); c.emit(b"\x83\xc4\x04")
+    c.mark("done"); c.emit(b"\x58\xc3")                                            # pop eax; ret
+    code["decoy_chance"] = c.finish()
 
     def record(c):   # EBX torpedo, [ebp-4] its target: forget the address, then remember both (as modern_combat)
         c.emit(b"\xb9"); c.u32(slots); c.emit(b"\xbf"); c.u32(torpedoes)
@@ -343,7 +373,8 @@ def build(page, info, combat_page, ext, side_nation, is_kind, sonar=None):
     c.branch(b"\xe9", n["asw_evade_back"])
     code["asw_evade"] = c.finish()
 
-    room = dict(homing=0x80, att=0x200, sub_launch=0x80, submarines=0x10, era=0x70, move=0x200, seen=0x40, detected=0x200,
+    room = dict(homing=0x100, att=0x200, sub_launch=0x80, submarines=0x10, era=0x70, move=0x200, seen=0x40, detected=0x200,
+                decoy_chance=0xC0,
                 frame_draw=0x80, sub_draw_head=0x1C, sub_draw_tail=0x1C, asw_log=0x70, asw_kill=0x40, asw_evade=0x40)
     blocks = []
     for name, body in code.items():

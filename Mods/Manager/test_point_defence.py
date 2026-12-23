@@ -252,5 +252,116 @@ class RamTests(unittest.TestCase):
         self.assertEqual(world.get(world.pd["ram_kind"]), pd.LIGHT_SAM)
 
 
+class ShipStatusPdTests(unittest.TestCase):
+    """TdlgShipStatus lbLAA modded PD readout (SeaRAM, Gun-missile CIWS, Laser, ATT) via 0x6D693E hook."""
+    def test_ship_status_appends_modded_pd_to_ciws_label_with_hint_and_width_clamp(self):
+        import struct
+        from unicorn import Uc, UC_ARCH_X86, UC_MODE_32, UC_HOOK_CODE
+        from unicorn.x86_const import (UC_X86_REG_EAX, UC_X86_REG_EBX, UC_X86_REG_ECX, UC_X86_REG_EDX,
+                                       UC_X86_REG_ESI, UC_X86_REG_ESP, UC_X86_REG_EBP, UC_X86_REG_EIP)
+        # Verify real discovery + patched 0x6D693E site in full World() build
+        world = World()
+        self.assertEqual(bytes(world.vm.mem_read(0x6D693E, 1)), b"\xe8")
+
+        PAGE, STUBS, DATA, STACK = 0x100000, 0x200000, 0x300000, 0x400000
+        BACK = STUBS + 0x200
+        stubs = dict(ext=STUBS+0x00, set_text=STUBS+0x10, get_text=STUBS+0x20, int_to_str=STUBS+0x30,
+                     ustr_cat=STUBS+0x40, set_show_hint=STUBS+0x50, assign=STUBS+0x60,
+                     set_width=STUBS+0x70, clear_n=STUBS+0x80, vmt_auto=STUBS+0x90)
+        # Build point_defence image with stubbed addresses
+        fake_pd_info = {k: STUBS + 0xF0 for k in pd.NATIVE}
+        fake_pd_info.update(get_text=stubs["get_text"], ustr_cat=stubs["ustr_cat"],
+                            topside=STUBS+0xF0, super_topside=STUBS+0xF0, ship_status_pd=0x6D693E)
+        fake_rg_info = {k: STUBS + 0xF0 for k in list(railgun.NATIVE) + ["main", "nation"]}
+        fake_rg_info.update(set_text=stubs["set_text"], int_to_str=stubs["int_to_str"],
+                            set_show_hint=stubs["set_show_hint"], assign=stubs["assign"],
+                            set_width=stubs["set_width"], clear_n=stubs["clear_n"])
+        blocks, plans = pd.build(PAGE, fake_pd_info, fake_rg_info, STUBS + 0x1000, stubs["ext"])
+        self.assertIn(0x6D693E, [p["address"] for p in plans])
+
+        SF = pd.SHIP_STATUS_FIELDS
+        cases = [
+            # (initial_laa, ext_data, expected_laa, expect_modified)
+            ("4 CIWS mounts", 0, "4 CIWS mounts", False),
+            ("4 CIWS mounts", bits(gm=2), "4 CIWS mounts, 2 GM-CIWS", True),
+            ("", bits(searam=2, lasers=1) | (2 << extension.ATT_SHIFT), "2 SeaRAM, 1 Laser, 2 ATT", True),
+            ("4 CIWS mounts", bits(searam=2, gm=3, lasers=2) | (1 << extension.ATT_SHIFT),
+             "4 CIWS mounts, 2 SeaRAM, 3 GM-CIWS, 2 Laser, 1 ATT", True),
+        ]
+        for init_laa, ext_data, expected_laa, expect_mod in cases:
+            vm = Uc(UC_ARCH_X86, UC_MODE_32)
+            for addr, sz in ((PAGE, 0x4000), (STUBS, 0x2000), (DATA, 0x10000), (STACK, 0x10000)):
+                vm.mem_map(addr, sz)
+            for b in blocks:
+                vm.mem_write(b["address"], bytes.fromhex(b["bytes"]))
+            put = lambda a, v: vm.mem_write(a, (v & 0xFFFFFFFF).to_bytes(4, "little"))
+            get = lambda a: struct.unpack("<i", vm.mem_read(a, 4))[0]
+            read_ustr = lambda ptr: "" if not ptr else bytes(vm.mem_read(ptr, 2 * get(ptr - 4))).decode("utf-16-le")
+            next_str = [DATA + 0x4000]
+            def alloc_ustr(text):
+                if not text: return 0
+                raw = struct.pack("<HHiI", 1200, 2, -1, len(text)) + text.encode("utf-16-le") + b"\0\0"
+                addr = next_str[0]; next_str[0] += (len(raw) + 15) & ~15
+                vm.mem_write(addr, raw)
+                return addr + 12
+
+            form, ship, ext_slot, lb_laa, lb_sam, globe, vmt = (
+                DATA+0x100, DATA+0x1000, DATA+0x1800, DATA+0x2000, DATA+0x2200, DATA+0x2400, DATA+0x2600
+            )
+            put(ext_slot, ext_data)
+            put(vmt + SF["set_auto_size"], stubs["vmt_auto"])
+            put(lb_laa, vmt)
+            put(lb_laa + SF["left"], 6); put(globe + SF["left"], 152)
+            put(form + SF["lb_laa"], lb_laa); put(form + SF["globe"], globe)
+            captions = {lb_laa: init_laa, lb_sam: "old"}
+            calls = []
+
+            def hook(uc, addr, size, _):
+                eax, edx, esp = uc.reg_read(UC_X86_REG_EAX), uc.reg_read(UC_X86_REG_EDX), uc.reg_read(UC_X86_REG_ESP)
+                if addr == stubs["ext"]:
+                    uc.reg_write(UC_X86_REG_EAX, ext_slot if eax == ship else 0)
+                elif addr == stubs["set_text"]:
+                    captions[eax] = read_ustr(edx)
+                    calls.append(("SetText", eax, captions[eax]))
+                elif addr == stubs["get_text"]:
+                    put(edx, alloc_ustr(captions.get(eax, "")))
+                elif addr == stubs["int_to_str"]:
+                    put(edx, alloc_ustr(str(eax)))
+                elif addr == stubs["ustr_cat"]:
+                    cur = read_ustr(get(eax))
+                    put(eax, alloc_ustr(cur + read_ustr(edx)))
+                elif addr == stubs["set_show_hint"]:
+                    calls.append(("SetShowHint", eax, edx & 0xFF))
+                elif addr == stubs["assign"]:
+                    put(eax, edx)
+                elif addr == stubs["set_width"]:
+                    calls.append(("SetWidth", eax, edx))
+                elif addr == stubs["vmt_auto"]:
+                    calls.append(("SetAutoSize", eax, edx & 0xFF))
+                elif addr == stubs["clear_n"]:
+                    for i in range(edx): put(eax + 4 * i, 0)
+                else:
+                    return
+                uc.reg_write(UC_X86_REG_EIP, get(esp))
+                uc.reg_write(UC_X86_REG_ESP, esp + 4)
+
+            vm.hook_add(UC_HOOK_CODE, hook, begin=STUBS, end=STUBS+0x100)
+            sp = STACK + 0x8000; put(sp, BACK)
+            vm.reg_write(UC_X86_REG_ESP, sp); vm.reg_write(UC_X86_REG_EBP, STACK + 0x9000)
+            vm.reg_write(UC_X86_REG_EBX, form); vm.reg_write(UC_X86_REG_ESI, ship)
+            vm.reg_write(UC_X86_REG_EAX, lb_sam); vm.reg_write(UC_X86_REG_EDX, 0)
+            vm.emu_start(PAGE + 0x900, BACK, count=50000)
+            self.assertEqual(vm.reg_read(UC_X86_REG_EIP), BACK)
+            self.assertEqual(captions[lb_sam], "")
+            self.assertEqual(captions[lb_laa], expected_laa)
+            if expect_mod:
+                self.assertIn(("SetShowHint", lb_laa, 1), calls)
+                self.assertIn(("SetAutoSize", lb_laa, 0), calls)
+                self.assertIn(("SetWidth", lb_laa, 152 - 6 - 4), calls)
+                self.assertEqual(read_ustr(get(lb_laa + SF["hint"])), expected_laa)
+            else:
+                self.assertFalse(any(c[0] in ("SetShowHint", "SetWidth", "SetAutoSize") for c in calls))
+
+
 if __name__ == "__main__":
     unittest.main()

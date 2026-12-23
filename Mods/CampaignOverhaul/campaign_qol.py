@@ -98,15 +98,18 @@ GUARDS = dict(unopposed=0x6B7037, unopposed_go=0x6B7044, unopposed_skip=0x6B7221
 GUARD_SITES = dict(unopposed=13, surprise=9, landed=9, combat=9)                      # bytes each replaces
 GUARD_CODE = dict(unopposed=0x000, surprise=0x080, landed=0x100, combat=0x180, end=0x200)
 GUARD_PAGE = 0x3400                     # in the allocation, after the building programme's code
-# Ship Details (TdlgShipStatus): lbSAM (+0x5C0) sits at Left=6, Top=159, 146px left of aDisplayGlobe (+0x5BC, Left=152)
-# and 32px above lbTorps (+0x4D8, Top=191). Hook the SetText(lbSSM, "") call at 0x6D6AEC right after lbSAM is filled to
-# set AutoSize=False, WordWrap=True, Width=max(40, Globe.Left-lbSAM.Left-4), Height=max(24, lbTorps.Top-lbSAM.Top-2),
-# ShowHint=True, and mirror lbSAM.Caption -> lbSAM.Hint so 3-tier SAM loadouts wrap cleanly on 2 lines instead of clipping.
+# Ship Details (TdlgShipStatus): lbSAM (+0x5C0) sits at Left=6, Top=159, 146px left of aDisplayGlobe (+0x5BC, Left=152),
+# 15px below lbSSM (+0x6C0, Top=144), and only 16px above lbASW (+0x6A0, Top=175), followed by lbTorpedoes1 (+0x5D0, 191),
+# lbTorpedoes2 (+0x5EC, 207), lbMines (+0x62C, 223), and a 17px gap before lbFC (+0x654, 255). Hook the unconditional
+# SetText(lbSSM, "") call at 0x6D6AEC right after lbSAM is filled to shift lbASW/lbTorpedoes1/lbTorpedoes2/lbMines down
+# by one DPI-scaled row (idempotently: only when lbASW.Top < lbSAM.Top + 2*row + 2), then configure lbSAM with
+# AutoSize=False, WordWrap=True, Width=max(40, Globe.Left-lbSAM.Left-4), Height=max(24, lbASW.Top-lbSAM.Top-2),
+# ShowHint=True, and mirror lbSAM.Caption -> lbSAM.Hint so 3-tier SAM loadouts wrap cleanly on 2 non-overlapping lines.
 SAM_WRAP_WINDOW = (0x6D6AE4, 0x13, "0a4efed3d43c1555b64b681cd8fbfe667aabcc5f805247f3e3666b593e715603")
 SAM_WRAP = dict(site=0x6D6AEC, set_text=0x451CA0, get_text=0x451C50, set_word_wrap=0x476D58,
-                set_show_hint=0x451DCC, ustr_asg=0x30BCCC, ustr_clr=0x30B8DC)
-SAM_WRAP_FIELDS = dict(lb_sam=0x5C0, lb_torps=0x4D8, globe=0x5BC, left=0x50, top=0x54, hint=0x90,
-                       set_auto_size=0x94, set_bounds=0xE0)
+                set_show_hint=0x451DCC, set_top=0x450F24, ustr_asg=0x30BCCC, ustr_clr=0x30B8DC)
+SAM_WRAP_FIELDS = dict(lb_ssm=0x6C0, lb_sam=0x5C0, lb_asw=0x6A0, lb_torps1=0x5D0, lb_torps2=0x5EC, lb_mines=0x62C,
+                       globe=0x5BC, left=0x50, top=0x54, hint=0x90, set_auto_size=0x94, set_bounds=0xE0)
 SAM_WRAP_PAGE = 0x3600                  # in the 0x4000 allocation, after GUARD_PAGE (0x3400..0x35FF)
 
 
@@ -321,16 +324,34 @@ def wheel_hook(address, handler, info):
 
 def sam_wrap_thunk(address, info):
     """Replaces SetText(lbSSM, '') at 0x6D6AEC right after TdlgShipStatus fills lbSAM (EBX=form):
-    calls original SetText, then configures lbSAM with AutoSize=False, WordWrap=True, DPI-derived
-    Width=max(40, Globe.Left-lbSAM.Left-4), Height=max(24, lbTorps.Top-lbSAM.Top-2), ShowHint=True,
-    and mirrors lbSAM.Caption -> lbSAM.Hint."""
+    calls original SetText, idempotently shifts lbASW/lbTorpedoes1/lbTorpedoes2/lbMines down by one
+    DPI-scaled row so lbSAM gets 2 non-overlapping lines above lbASW, then configures lbSAM with
+    AutoSize=False, WordWrap=True, Width=max(40, Globe.Left-lbSAM.Left-4),
+    Height=max(24, lbASW.Top-lbSAM.Top-2), ShowHint=True, and mirrors lbSAM.Caption -> lbSAM.Hint."""
     sw, F = info["sam_wrap"], SAM_WRAP_FIELDS
     c = Code(address)
     c.branch(b"\xe8", sw["set_text"])                         # original lbSSM.SetText(nil)
     c.emit(b"\x55\x8b\xec\x6a\x00\x53\x56\x57")               # [ebp-4]=temp UnicodeString; push ebx,esi,edi
     c.emit(b"\x8b\xb3"); c.u32(F["lb_sam"]); c.emit(b"\x85\xf6"); c.branch(b"\x0f\x84", "done")
     c.emit(b"\x8b\xbb"); c.u32(F["globe"]); c.emit(b"\x85\xff"); c.branch(b"\x0f\x84", "done")
-    c.emit(b"\x8b\x83"); c.u32(F["lb_torps"]); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", "done")
+    c.emit(b"\x8b\x83"); c.u32(F["lb_asw"]); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", "done")
+    # Measure 1 DPI-scaled row pitch: row = max(14, lbSAM.Top - lbSSM.Top) (15px @ 96 DPI)
+    c.emit(b"\xb9\x0f\x00\x00\x00")                           # ecx = 15 (fallback)
+    c.emit(b"\x8b\x93"); c.u32(F["lb_ssm"]); c.emit(b"\x85\xd2"); c.branch(b"\x0f\x84", "row_ok")
+    c.emit(b"\x8b\x4e" + bytes([F["top"]]) + b"\x2b\x4a" + bytes([F["top"]]))
+    c.emit(b"\x83\xf9\x0e"); c.branch(b"\x0f\x8d", "row_ok"); c.emit(b"\xb9\x0e\x00\x00\x00")
+    c.mark("row_ok")
+    # extra = (lbSAM.Top + 2*row + 2) - lbASW.Top; if extra > 0, shift lbASW..lbMines down by extra (idempotent)
+    c.emit(b"\x8b\x56" + bytes([F["top"]]) + b"\x8d\x54\x4a\x02\x2b\x50" + bytes([F["top"]]))
+    c.branch(b"\x0f\x8e", "no_shift")
+    c.emit(b"\x52")                                           # [esp] = extra
+    for key in ("lb_asw", "lb_torps1", "lb_torps2", "lb_mines"):
+        c.emit(b"\x8b\x83"); c.u32(F[key]); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", "skip_" + key)
+        c.emit(b"\x8b\x50" + bytes([F["top"]]) + b"\x03\x14\x24")
+        c.branch(b"\xe8", sw["set_top"])                      # SetTop(ctrl, ctrl.Top + extra)
+        c.mark("skip_" + key)
+    c.emit(b"\x5a")                                           # pop extra
+    c.mark("no_shift")
     # AutoSize := False (VMT +0x94), WordWrap := True, ShowHint := True
     c.emit(b"\x8b\xc6\x33\xd2\x8b\x08\xff\x91"); c.u32(F["set_auto_size"])
     c.emit(b"\x8b\xc6\xb2\x01"); c.branch(b"\xe8", sw["set_word_wrap"])
@@ -339,8 +360,8 @@ def sam_wrap_thunk(address, info):
     c.emit(b"\x8b\x47" + bytes([F["left"]]) + b"\x2b\x46" + bytes([F["left"]]) + b"\x83\xe8\x04")
     c.emit(b"\x83\xf8\x28"); c.branch(b"\x0f\x8d", "w_ok"); c.emit(b"\xb8\x28\x00\x00\x00")
     c.mark("w_ok"); c.emit(b"\x50")                           # push Width
-    # Height = max(24, lbTorps.Top - lbSAM.Top - 2)
-    c.emit(b"\x8b\x83"); c.u32(F["lb_torps"])
+    # Height = max(24, lbASW.Top - lbSAM.Top - 2)
+    c.emit(b"\x8b\x83"); c.u32(F["lb_asw"])
     c.emit(b"\x8b\x40" + bytes([F["top"]]) + b"\x2b\x46" + bytes([F["top"]]) + b"\x83\xe8\x02")
     c.emit(b"\x83\xf8\x18"); c.branch(b"\x0f\x8d", "h_ok"); c.emit(b"\xb8\x18\x00\x00\x00")
     c.mark("h_ok"); c.emit(b"\x50")                           # push Height

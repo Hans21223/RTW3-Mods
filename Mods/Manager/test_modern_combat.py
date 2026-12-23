@@ -161,7 +161,7 @@ class GuidedTorpedoTests(unittest.TestCase):
     def test_torpedoes_from_a_researching_nation_hit_from_further_away(self):
         world = World({tree.GUIDED_TORPEDOES[0]})
         self.launch(world, OBJECT, 3)
-        self.assertEqual(self.hit_distance(world, OBJECT), 250)
+        self.assertEqual(self.hit_distance(world, OBJECT), 150)
         self.assertEqual(self.hit_distance(world, OBJECT+0x100), 100)    # another torpedo
         self.launch(world, OBJECT, 4)                                     # same address reused, no research
         self.assertEqual(self.hit_distance(world, OBJECT), 100)

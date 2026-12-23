@@ -493,7 +493,8 @@ class BattleAITests(unittest.TestCase):
 
     def run_detach_ai(self, *, ai_ctrl=1, detached=1, stance=6, count=1, sunk=0, rudder_jam=0,
                       max_flot=100, cur_flot=50, max_spd=28, ordered_spd=28, damage=50,
-                      enemy_dist=20000, minute=100, port_bearing=215, clear=1, table_vm=None, div_addr=None):
+                      enemy_dist=20000, minute=100, port_bearing=215, port_dist=30000,
+                      clear=1, clear_fn=None, table_vm=None, div_addr=None):
         m = table_vm or self.vm()
         form = DATA + 0x1000; bmap = DATA + 0x1800; div = div_addr or (DATA + 0x2000)
         ships = DATA + 0x2400; ship = DATA + 0x3000; port = DATA + 0x3800
@@ -523,8 +524,15 @@ class BattleAITests(unittest.TestCase):
                 port_queries[0] += 1
                 self.ret(vm, port if port_bearing is not None else 0, cleanup=8)
             elif address == self.info["bearing"]: self.ret(vm, port_bearing)
+            elif address == self.info["distance"]: self.ret(vm, port_dist)
             elif address == self.info["clear_course"]:
-                self.ret(vm, clear, cleanup=4)
+                p = self.get(vm, vm.reg_read(UC_X86_REG_ESP) + 4)
+                if clear_fn is not None:
+                    ok, out = clear_fn(self.get(vm, p))
+                    if ok: self.put(vm, p, out % 360)
+                    self.ret(vm, int(bool(ok)), cleanup=4)
+                else:
+                    self.ret(vm, clear, cleanup=4)
             elif address == self.info["set_course"]:
                 courses.append(self.get(vm, vm.reg_read(UC_X86_REG_EDX)))
                 self.ret(vm, 0)
@@ -534,13 +542,13 @@ class BattleAITests(unittest.TestCase):
 
     def test_detach_ship_ai_flooding_speed_cap_and_port_routing(self):
         # 1. Heavy flooding (50% > 30%) caps ordered speed 28 -> 12 kt and routes to nearest port (215 deg).
-        spd, courses, pq, m = self.run_detach_ai(cur_flot=50, max_flot=100, max_spd=28, ordered_spd=28, minute=100, port_bearing=215)
+        spd, courses, pq, m = self.run_detach_ai(cur_flot=50, max_flot=100, max_spd=28, ordered_spd=28, minute=100, port_bearing=215, port_dist=30000)
         self.assertEqual((spd, courses, pq), (12, [215], 1))
         # 2. Within 12-min commit window (minute 105), holds 215 deg without re-querying port even if port bearing changes!
-        spd2, courses2, pq2, _ = self.run_detach_ai(cur_flot=50, max_flot=100, max_spd=28, ordered_spd=28, minute=105, port_bearing=40, table_vm=m)
+        spd2, courses2, pq2, _ = self.run_detach_ai(cur_flot=50, max_flot=100, max_spd=28, ordered_spd=28, minute=105, port_bearing=40, port_dist=28000, table_vm=m)
         self.assertEqual((spd2, courses2, pq2), (12, [215], 0))
-        # 3. After 12-min commit window (minute 113), re-evaluates port bearing to 40 deg.
-        spd3, courses3, pq3, _ = self.run_detach_ai(cur_flot=50, max_flot=100, max_spd=28, ordered_spd=28, minute=113, port_bearing=40, table_vm=m)
+        # 3. After 12-min commit window (minute 113) with progress toward port, re-evaluates port bearing to 40 deg.
+        spd3, courses3, pq3, _ = self.run_detach_ai(cur_flot=50, max_flot=100, max_spd=28, ordered_spd=28, minute=113, port_bearing=40, port_dist=25000, table_vm=m)
         self.assertEqual((spd3, courses3, pq3), (12, [40], 1))
         # 4. Slow ship (max_spd=18 -> half=9) caps to 9 kt; very slow (max_spd=12 -> floor 8) caps to 8 kt.
         self.assertEqual(self.run_detach_ai(cur_flot=50, max_spd=18, ordered_spd=18)[0], 9)
@@ -554,6 +562,32 @@ class BattleAITests(unittest.TestCase):
         # 8. Multi-ship or manual division: untouched.
         self.assertEqual(self.run_detach_ai(count=2, cur_flot=40, ordered_spd=28)[:2], (28, []))
         self.assertEqual(self.run_detach_ai(ai_ctrl=0, cur_flot=40, ordered_spd=28)[:2], (28, []))
+
+    def test_detach_ship_ai_island_bypass_hysteresis_prevents_spinning(self):
+        # Simulate a long Dalmatian island blocking direct bearing 045 deg toward Zara:
+        # clear_course deflects direct 045 by +60 deg -> 105 deg (starboard), which triggers bypass mode (+90 -> 135 deg)
+        # and locks bypass_side=+1 for 24 minutes so the ship sails cleanly around the island instead of spinning.
+        def island_block(course):
+            if 10 <= course <= 80: return True, (course + 60) % 360
+            return True, course
+        # Step 1 (min 100): direct 045 deflected +60 -> enters starboard bypass (045 + 90 = 135 deg) for 24 min.
+        _, c1, pq1, m = self.run_detach_ai(minute=100, port_bearing=45, port_dist=20000, clear_fn=island_block)
+        self.assertEqual((c1, pq1), ([135], 1))
+        # Step 2 (min 115, within 24-min bypass window): holds 135 deg without snapping back into the island!
+        _, c2, pq2, _ = self.run_detach_ai(minute=115, port_bearing=45, port_dist=20000, clear_fn=island_block, table_vm=m)
+        self.assertEqual((c2, pq2), ([135], 0))
+        # Step 3 (min 125, after 24 min, island now deflects slightly port -50): MUST keep locked starboard side (+1 -> 135 deg), NOT flip sides!
+        def island_flip_port(course):
+            if 10 <= course <= 80: return True, (course - 50) % 360
+            return True, course
+        _, c3, pq3, _ = self.run_detach_ai(minute=125, port_bearing=45, port_dist=19900, clear_fn=island_flip_port, table_vm=m)
+        self.assertEqual((c3, pq3), ([135], 1))
+        # Step 4 (min 150, still no progress -> stuck_cnt reaches 2): escapes into open sea (045 + 180 = 225 deg)!
+        _, c4, pq4, _ = self.run_detach_ai(minute=150, port_bearing=45, port_dist=19900, clear_fn=island_flip_port, table_vm=m)
+        self.assertEqual((c4, pq4), ([225], 1))
+        # Step 5 (min 175, ship cleared the island and made progress to 15,000 yd, direct 045 is clear): resumes direct port course!
+        _, c5, pq5, _ = self.run_detach_ai(minute=175, port_bearing=45, port_dist=15000, clear_fn=lambda h: (True, h), table_vm=m)
+        self.assertEqual((c5, pq5), ([45], 1))
 
 
 if __name__=="__main__":unittest.main(verbosity=2)

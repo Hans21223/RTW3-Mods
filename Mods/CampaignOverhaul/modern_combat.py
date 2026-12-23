@@ -6,7 +6,7 @@ Battle hooks for the modern-research adapter, each gated by its own research (mo
 - Railgun main batteries (modern_railgun) fire "railguns" in the battle log and show "(EML)" after their gun
   line in the three ship information screens.
 - Wake-homing and wire-guided torpedoes: torpedoes fired by a researching nation's ships hit ships they
-  pass at 2.5 times the native distance (recorded at launch, applied where the native hit distance is tested).
+  pass at 1.5 times the native distance (recorded at launch, applied where the native hit distance is tested).
 - Hypersonic SSMs (modern_railgun's launch record) fly HYPER_SPEED times as fast; a step that would carry a
   missile past its target ends inside the native 3,000-yard hit window instead.
 - EMALS: carriers laid down from 2017 by a researching nation get 4 spot per catapult instead of 1, and heavy

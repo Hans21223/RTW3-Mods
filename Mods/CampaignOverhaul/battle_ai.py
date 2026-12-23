@@ -361,12 +361,16 @@ def reattach_thunk(address, state, info):
     return c.finish()
 
 
-# Detached single-ship AI: flooding speed cap and nearest-friendly-port routing with heading-commit hysteresis.
+# Detached single-ship AI: flooding speed cap and nearest-friendly-port routing with island-bypass hysteresis.
 DETACH_FLOOD_PCT = 30          # (max_flot - cur_flot) * 100 / max_flot > 30% -> cap ordered speed
 DETACH_PORT_DAMAGE_PCT = 40    # ship_damage > 40% (or flooding > 30%) -> route toward nearest friendly port
 DETACH_CLOSE_ENEMY_YDS = 12000 # yield to native evade/disengage when an enemy is closer than this
-DETACH_COMMIT_MINUTES = 12     # hold committed port heading for this many battle minutes
-DETACH_SLOTS = 64              # 16 bytes/slot in port-commit table (div, minute, course, pad) -> 1024 bytes
+DETACH_COMMIT_MINUTES = 12     # hold normal port heading for this many battle minutes
+DETACH_BYPASS_MINUTES = 24     # hold coastal-bypass heading longer so ship sails cleanly around an island
+DETACH_DEFLECT_DEG = 45        # deflection >= 45 deg from direct port bearing means land blocks straight line
+DETACH_PROGRESS_YDS = 500      # must close at least this much to port per cycle, else treat as stuck
+DETACH_SLOTS = 64              # 32 bytes/slot at allocation+0x9000 (2048 bytes total):
+#   +0: div, +4: minute, +8: course, +12: last_port_dist, +16: bypass_side (-1/0/+1), +20: hold_min, +24: stuck_cnt
 
 
 def detach_ai_thunk(address, state, info, table):
@@ -378,12 +382,20 @@ def detach_ai_thunk(address, state, info, table):
     1. When flotation damage > 30% (using [ship+B06h] max and [ship+B0Ah] current), cap
        [div+9] (ordered speed) to min(ordered, 12, max(8, max_speed // 2)).
     2. When flooding > 30% or ship_damage > 40% and closest enemy >= 12,000 yd, route toward
-       the nearest friendly port (0x84818c + clear_course 0x925ca0 + SetNewCourse) and hold
-       that heading for DETACH_COMMIT_MINUTES (12 min) via `table` so it does not spin.
+       the nearest friendly port (0x84818c + clear_course 0x925ca0 + SetNewCourse) with
+       coastal-bypass hysteresis:
+       - If clear_course deflects the direct bearing by >= 45 deg (island blocking straight
+         line) or port distance failed to decrease by >= 500 yd since the last commit, lock
+         onto a consistent bypass tangent side (-1 port / +1 starboard) and hold the bypass
+         heading for DETACH_BYPASS_MINUTES (24 min), steering around the island rather than
+         snapping back into it every 12 min.
+       - If still trapped (stuck_cnt >= 2 or clear_course fails), steer away from land on
+         the open-sea reciprocal bearing (direct + 180 deg) through clear_course.
     """
     c = Code(address)
-    # Preserve flags & all regs; [esp+0..20] scratch (0:bearing, 4:form, 8:div, 12:ship, 16:flood_pct, 20:slot)
-    c.emit(b"\x9c\x60\x83\xec\x18")
+    # Preserve flags & all regs; [esp+0..28] scratch:
+    #   +0:cand_course, +4:form, +8:div, +12:ship, +16:flood_pct, +20:slot, +24:direct_brg, +28:cur_dist
+    c.emit(b"\x9c\x60\x83\xec\x20")
     c.emit(b"\x8b\x45\xf8\x8b\x5d\xf4\x85\xdb"); c.branch(b"\x0f\x84", "done")   # eax=form, ebx=div
     c.emit(b"\x89\x44\x24\x04\x89\x5c\x24\x08")
     c.emit(b"\x80\x7b\x30\x00"); c.branch(b"\x0f\x84", "done")                   # AI-controlled only
@@ -414,7 +426,7 @@ def detach_ai_thunk(address, state, info, table):
     c.emit(b"\x39\x43\x09"); c.branch(b"\x0f\x8e", "chk_port")                   # ordered <= cap?
     c.emit(b"\x89\x43\x09\xff\x05"); c.u32(state + 52)                           # div+9 := cap; counter +52
 
-    # 2. Nearest-friendly-port routing with heading-commit hysteresis
+    # 2. Nearest-friendly-port routing with island-bypass hysteresis
     c.mark("chk_port")
     c.emit(b"\x83\x7c\x24\x10" + bytes([DETACH_FLOOD_PCT])); c.branch(b"\x0f\x8f", "want_port")
     c.emit(b"\x8b\xc6"); c.branch(b"\xe8", info["ship_damage"])
@@ -423,35 +435,126 @@ def detach_ai_thunk(address, state, info, table):
     # Yield if an enemy is within DETACH_CLOSE_ENEMY_YDS (12,000 yd)
     c.emit(b"\x8b\xc6\x33\xd2"); c.branch(b"\xe8", info["closest_enemy"])
     c.emit(b"\x3d"); c.u32(DETACH_CLOSE_ENEMY_YDS); c.branch(b"\x0f\x8c", "done")
-    # Look up current battle minute & existing commit slot: (div, minute, course, pad)
+    # Look up current battle minute & existing 32-byte commit slot
     c.emit(b"\xa1"); c.u32(info["minute_slot"]); c.emit(b"\x8b\x38")             # edi = now_min
     c.emit(b"\x8b\xc3\xc1\xe8\x04\x25"); c.u32(DETACH_SLOTS - 1)
-    c.emit(b"\xc1\xe0\x04\x05"); c.u32(table); c.emit(b"\x89\x44\x24\x14")       # [esp+20] = slot ptr
-    c.emit(b"\x39\x18"); c.branch(b"\x0f\x85", "recalc_port")                    # slot.div == div?
-    c.emit(b"\x8b\xd7\x2b\x50\x04\x85\xd2"); c.branch(b"\x0f\x88", "recalc_port")
-    c.emit(b"\x83\xfa" + bytes([DETACH_COMMIT_MINUTES])); c.branch(b"\x0f\x8d", "recalc_port")
-    # Within commit window: reuse committed heading (if still clear)
-    c.emit(b"\x8b\x48\x08\x89\x0c\x24"); c.branch(b"\xe9", "apply_course")
+    c.emit(b"\xc1\xe0\x05\x05"); c.u32(table); c.emit(b"\x89\x44\x24\x14")       # [esp+20] = slot ptr
+    c.emit(b"\x39\x18"); c.branch(b"\x0f\x85", "init_slot")                      # slot.div == div?
+    c.emit(b"\x8b\xd7\x2b\x50\x04\x85\xd2"); c.branch(b"\x0f\x88", "init_slot")  # elapsed < 0 (new battle)?
+    c.emit(b"\x3b\x50\x14"); c.branch(b"\x0f\x8d", "recalc_port")                # elapsed >= slot.hold_min?
+    # Within commit window: keep committed heading (verify still clear via clear_course; if blocked, recalc)
+    c.emit(b"\x8b\x48\x08\x89\x0c\x24")
+    c.emit(b"\x8d\x04\x24\x50\x8b\xc6\xba\xdc\x05\x00\x00\xb9\xa0\x00\x00\x00")
+    c.branch(b"\xe8", info["clear_course"])
+    c.emit(b"\x84\xc0"); c.branch(b"\x0f\x84", "recalc_port")                    # blocked mid-window -> recalc
+    c.emit(b"\x8b\x44\x24\x14\x8b\x0c\x24\x89\x48\x08")                          # update slot.course if deflected
+    c.branch(b"\xe9", "do_set_course")
+
+    # New division or new battle: zero slot metadata before recalculating
+    c.mark("init_slot")
+    c.emit(b"\x8b\x44\x24\x14\x89\x18")                                          # slot.div = div
+    c.emit(b"\x33\xc9\x89\x48\x0c\x89\x48\x10\x89\x48\x18")                      # last_dist=0, side=0, stuck=0
 
     c.mark("recalc_port")
     c.emit(b"\x8b\x44\x24\x04\x85\xc0"); c.branch(b"\x0f\x84", "done")           # form
     c.emit(b"\x8b\x80"); c.u32(0x498); c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", "done")  # map
     c.emit(b"\x6a\x00\x6a\x00\x8b\xd6\x33\xc9"); c.branch(b"\xe8", info["nearest_port"])   # ret 8
     c.emit(b"\x85\xc0"); c.branch(b"\x0f\x84", "done")                           # port == nil?
-    c.emit(b"\x8d\x50\x5c\x8b\xc6"); c.branch(b"\xe8", info["bearing"])          # eax = bearing to port+5Ch
-    c.emit(b"\x89\x04\x24")
-    c.emit(b"\x8b\x4c\x24\x14\x89\x19\x89\x79\x04\x89\x41\x08")                  # save (div, now_min, bearing)
+    c.emit(b"\x50\x8d\x50\x5c\x8b\xc6"); c.branch(b"\xe8", info["bearing"])      # eax = direct bearing
+    c.emit(b"\x89\x44\x24\x1c")                                                  # [esp+24+4] = direct_brg (port on stack)
+    c.emit(b"\x58\x8d\x50\x5c\x8b\xc6"); c.branch(b"\xe8", info["distance"])     # eax = cur_dist to port
+    c.emit(b"\x89\x44\x24\x1c")                                                  # [esp+28] = cur_dist
 
-    c.mark("apply_course")
-    # Coastal avoidance check via clear_course(ship, 1500, 160, &bearing)
+    # Check if we made progress toward port since last commit (cur_dist + PROGRESS < last_dist)
+    c.emit(b"\x8b\x4c\x24\x14")                                                  # ecx = slot
+    c.emit(b"\x8b\x51\x0c\x85\xd2"); c.branch(b"\x0f\x84", "try_direct")         # last_dist == 0 (first check)
+    c.emit(b"\x05"); c.u32(DETACH_PROGRESS_YDS)                                  # eax = cur_dist + 500
+    c.emit(b"\x3b\xc2"); c.branch(b"\x0f\x8c", "made_progress")                  # cur_dist + 500 < last_dist -> ok
+    # Not making progress: increment stuck_cnt (cap at 4)
+    c.emit(b"\x83\x79\x18\x04"); c.branch(b"\x0f\x8d", "chk_bypass_active")
+    c.emit(b"\xff\x41\x18"); c.branch(b"\xe9", "chk_bypass_active")
+    c.mark("made_progress")
+    c.emit(b"\xc7\x41\x18\x00\x00\x00\x00")                                      # stuck_cnt = 0
+
+    c.mark("chk_bypass_active")
+    # If already in coastal bypass (bypass_side != 0): test direct bearing first to see if island is cleared;
+    # if direct bearing is still deflected >= 45 deg OR stuck_cnt > 0, keep sailing on the SAME bypass side!
+    c.emit(b"\x8b\x44\x24\x18\x89\x04\x24")                                      # cand = direct_brg
+    c.emit(b"\x8d\x04\x24\x50\x8b\xc6\xba\xdc\x05\x00\x00\xb9\xa0\x00\x00\x00")
+    c.branch(b"\xe8", info["clear_course"])
+    c.emit(b"\x84\xc0"); c.branch(b"\x0f\x84", "open_sea_escape")                # totally blocked -> open sea!
+    # Compute signed deflection = norm180(cand - direct_brg) in EAX
+    c.emit(b"\x8b\x04\x24\x2b\x44\x24\x18")
+    c.emit(b"\x3d"); c.u32(180); c.branch(b"\x0f\x8c", "d_n1"); c.emit(b"\x2d"); c.u32(360)
+    c.mark("d_n1")
+    c.emit(b"\x3d"); c.u32(-180 & 0xFFFFFFFF); c.branch(b"\x0f\x8d", "d_n2"); c.emit(b"\x05"); c.u32(360)
+    c.mark("d_n2")
+    # Check |deflection| >= DETACH_DEFLECT_DEG (45)
+    c.emit(b"\x8b\xd0\x85\xd2"); c.branch(b"\x0f\x89", "d_pos"); c.emit(b"\xf7\xda")
+    c.mark("d_pos")                                                              # eax = signed defl, edx = |defl|
+    c.emit(b"\x8b\x4c\x24\x14")                                                  # ecx = slot
+    c.emit(b"\x83\xfa" + bytes([DETACH_DEFLECT_DEG])); c.branch(b"\x0f\x8d", "enter_bypass")
+    c.emit(b"\x83\x79\x18\x00"); c.branch(b"\x0f\x8f", "enter_bypass")           # stuck_cnt > 0 -> bypass!
+    # Clean path to port! Clear bypass_side and commit for DETACH_COMMIT_MINUTES (12 min)
+    c.emit(b"\xc7\x41\x10\x00\x00\x00\x00")                                      # bypass_side = 0
+    c.emit(b"\xba"); c.u32(DETACH_COMMIT_MINUTES); c.branch(b"\xe9", "commit_slot")
+
+    c.mark("try_direct")
+    c.branch(b"\xe9", "chk_bypass_active")
+
+    # Island blocking straight line (|defl| >= 45) or stuck (stuck_cnt > 0):
+    c.mark("enter_bypass")
+    # If stuck_cnt >= 2, escape into open sea (reciprocal bearing) so we don't stay boxed in a cove
+    c.emit(b"\x83\x79\x18\x02"); c.branch(b"\x0f\x8d", "open_sea_escape")
+    # If bypass_side is already chosen (!= 0), keep that exact side; otherwise set from sign(defl) (+1 if >=0 else -1)
+    c.emit(b"\x83\x79\x10\x00"); c.branch(b"\x0f\x85", "use_bypass_side")
+    c.emit(b"\x85\xc0"); c.branch(b"\x0f\x88", "set_side_port")
+    c.emit(b"\xc7\x41\x10\x01\x00\x00\x00"); c.branch(b"\xe9", "use_bypass_side")
+    c.mark("set_side_port")
+    c.emit(b"\xc7\x41\x10\xff\xff\xff\xff")
+
+    c.mark("use_bypass_side")
+    # Tangent bypass heading = (direct_brg + bypass_side * 90) mod 360, validated via clear_course
+    c.emit(b"\x8b\x44\x24\x18")                                                  # eax = direct_brg
+    c.emit(b"\x83\x79\x10\x00"); c.branch(b"\x0f\x8c", "bypass_port")
+    c.emit(b"\x83\xc0\x5a"); c.branch(b"\xe9", "bypass_wrap")                    # +90 deg (starboard)
+    c.mark("bypass_port")
+    c.emit(b"\x83\xe8\x5a")                                                      # -90 deg (port)
+    c.mark("bypass_wrap")
+    c.emit(b"\x85\xc0"); c.branch(b"\x0f\x8d", "bw_1"); c.emit(b"\x05"); c.u32(360)
+    c.mark("bw_1")
+    c.emit(b"\x3d"); c.u32(360); c.branch(b"\x0f\x8c", "bw_2"); c.emit(b"\x2d"); c.u32(360)
+    c.mark("bw_2")
+    c.emit(b"\x89\x04\x24")
+    c.emit(b"\x8d\x04\x24\x50\x8b\xc6\xba\xdc\x05\x00\x00\xb9\xa0\x00\x00\x00")
+    c.branch(b"\xe8", info["clear_course"])
+    c.emit(b"\x84\xc0"); c.branch(b"\x0f\x84", "open_sea_escape")                # tangent blocked -> open sea
+    c.emit(b"\xba"); c.u32(DETACH_BYPASS_MINUTES); c.branch(b"\xe9", "commit_slot")
+
+    # Boxed in a cove or clear_course failed: steer away from land (direct_brg + 180) through clear_course
+    c.mark("open_sea_escape")
+    c.emit(b"\x8b\x44\x24\x18\x05"); c.u32(180)
+    c.emit(b"\x3d"); c.u32(360); c.branch(b"\x0f\x8c", "esc_ok"); c.emit(b"\x2d"); c.u32(360)
+    c.mark("esc_ok")
+    c.emit(b"\x89\x04\x24")
     c.emit(b"\x8d\x04\x24\x50\x8b\xc6\xba\xdc\x05\x00\x00\xb9\xa0\x00\x00\x00")
     c.branch(b"\xe8", info["clear_course"])
     c.emit(b"\x84\xc0"); c.branch(b"\x0f\x84", "done")
+    c.emit(b"\x8b\x4c\x24\x14\xc7\x41\x18\x00\x00\x00\x00")                      # reset stuck_cnt after escape
+    c.emit(b"\xba"); c.u32(DETACH_BYPASS_MINUTES)
+
+    # Save (div, now_min, cand_course, cur_dist, hold_min=edx) into slot
+    c.mark("commit_slot")
+    c.emit(b"\x8b\x4c\x24\x14\x8b\x04\x24")                                      # ecx=slot, eax=cand
+    c.emit(b"\x89\x19\x89\x79\x04\x89\x41\x08\x89\x51\x14")                      # div, min, course, hold_min
+    c.emit(b"\x8b\x44\x24\x1c\x89\x41\x0c")                                      # last_port_dist = cur_dist
+
+    c.mark("do_set_course")
     c.emit(b"\x8b\xd4\x8b\xc3"); c.branch(b"\xe8", info["set_course"])
     c.emit(b"\xff\x05"); c.u32(state + 56)                                       # counter +56
 
     c.mark("done")
-    c.emit(b"\x83\xc4\x18\x61\x9d" + bytes.fromhex(info["detach_epilogue_original"]))
+    c.emit(b"\x83\xc4\x20\x61\x9d" + bytes.fromhex(info["detach_epilogue_original"]))
     return c.finish()
 
 

@@ -239,6 +239,34 @@ class SonarTests(unittest.TestCase):
             self.assertEqual(self.drawn(world), seen, (options, distance))
 
 
+class NoisemakerTests(unittest.TestCase):
+    def test_towed_noisemaker_breaks_homing_lock_while_underway(self):
+        # Underway targets (speed > 0): no tech -> 0%; Towed array sonar (1123) -> 15%; + Digital passive sonar (1140) -> 20%.
+        cases = (
+            (set(), 15, 0, N["aim"]),
+            ({1123}, 15, 14, N["straight"]),
+            ({1123}, 15, 15, N["aim"]),
+            ({1123}, 0, 0, N["aim"]),
+            ({1123, 1140}, 15, 19, N["straight"]),
+            ({1123, 1140}, 15, 20, N["aim"]),
+        )
+        for owned, speed, roll, expected_stop in cases:
+            w = World(owned); battle(w); fighting(w, SHIP, side=1)
+            w.put(SHIP+sea.SHIP["speed"], speed); w.stubs[N["is_missile"]] = lambda: 0; w.stubs[N["afloat"]] = lambda: 1
+            w.stubs[N["random"]] = lambda r=roll: r
+            from test_modern_railgun import CODE
+            combat_page = CODE+len(world_plans(w) and w._details["getters"])*0x1000+0x9000
+            sea_page = CODE+len(w._details["getters"])*0x1000+0x1B000
+            import modern_combat as combat
+            w.put(combat_page+combat.TORPEDOES, TORP); w.put(sea_page+sea.OFFSETS["targets"], SHIP)
+            hook = w.vm.hook_add(1 << 2, lambda vm, a, s, u: vm.emu_stop() if a in (N["aim"], N["straight"]) else None)
+            try:
+                w.vm.reg_write(sea_reg("ESP"), STACK+0x8000); w.vm.reg_write(sea_reg("EBX"), TORP)
+                w.vm.emu_start(0x925BEF, 0, count=50000)
+            finally: w.vm.hook_del(hook)
+            self.assertEqual(w.reg("EIP"), expected_stop, (owned, speed, roll))
+
+
 class SubmarineDrawTests(unittest.TestCase):
     def draw_flag(self, world):
         return world.named["Undersea: homing"] + 0xC14

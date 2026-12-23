@@ -19,10 +19,12 @@ GUN_BLOCK = 0x100
 ORD_RECORD = 0x26
 NATIVE_SLOTS = 21
 NATIVE_TABLE_BYTES = NATIVE_SLOTS * 8  # 168 bytes (0xA8) per native double[21] table
-TABLE_COUNT = 5
+# Allow 5..8 double[21] calibre tables (5 in v0.8.x, 6 in v0.9.x with deck penetration).
+MIN_TABLE_COUNT = 5
+MAX_TABLE_COUNT = 8
 TABLE_SLOTS = MAX_CALIBRE + 1      # 41 doubles per table
-TABLE_STRIDE = TABLE_SLOTS * 8     # 328 bytes per table (5 * 328 = 1640 bytes)
-ALLOC_SIZE = 0x1000                # 4 KB page for the 5 double[41] tables
+TABLE_STRIDE = TABLE_SLOTS * 8     # 328 bytes per table (up to 8 * 328 = 2624 <= 4096 bytes)
+ALLOC_SIZE = 0x1000                # 4 KB page for the double[41] tables
 
 
 def _load_capstone():
@@ -120,11 +122,20 @@ def discover(dll_text, dll_base, text_rva=0x1000, bss_range=None):
         lambda j, x: x.mnemonic == "lea" and _find_imm32_offset(x.bytes, ORD_TABLE_RVA + 2 * ORD_RECORD + 6) is not None,
         "OrdnanceTable[2].weight lea",
     )
-    gt2_18_idx = find_near(
+    def _gt_lea_extra(ins):
+        if ins.mnemonic != "lea" or len(ins.bytes) < 6:
+            return None
+        disp = struct.unpack_from("<I", ins.bytes, len(ins.bytes) - 4)[0]
+        if GUN_TABLE_RVA < disp < GUN_TABLE_RVA + GUN_BLOCK:
+            return disp - GUN_TABLE_RVA
+        return None
+
+    gt2_extra_idx = find_near(
         ord2w_idx, -5, 10,
-        lambda j, x: x.mnemonic == "lea" and _find_imm32_offset(x.bytes, GUN_TABLE_RVA + 0x18) is not None,
-        "GunTable[2]+0x18 lea",
+        lambda j, x: _gt_lea_extra(x) is not None,
+        "GunTable[2]+offset lea",
     )
+    gt2_extra = _gt_lea_extra(insns[gt2_extra_idx])
     ord_cal_hits = [
         i for i, ins in enumerate(insns)
         if ins.mnemonic == "lea" and _find_imm32_offset(ins.bytes, ORD_TABLE_RVA) is not None
@@ -135,7 +146,7 @@ def discover(dll_text, dll_base, text_rva=0x1000, bss_range=None):
     rtw3_table_sites = [
         (rvas[gun_sz_idx], bytes(insns[gun_sz_idx].bytes), _find_imm32_offset(insns[gun_sz_idx].bytes, 19 * GUN_BLOCK), "gun_size", 0),
         (rvas[gt_idx], bytes(insns[gt_idx].bytes), _find_imm32_offset(insns[gt_idx].bytes, GUN_TABLE_RVA), "gun_table", 0),
-        (rvas[gt2_18_idx], bytes(insns[gt2_18_idx].bytes), _find_imm32_offset(insns[gt2_18_idx].bytes, GUN_TABLE_RVA + 0x18), "gun_table", 0x18),
+        (rvas[gt2_extra_idx], bytes(insns[gt2_extra_idx].bytes), _find_imm32_offset(insns[gt2_extra_idx].bytes, GUN_TABLE_RVA + gt2_extra), "gun_table", gt2_extra),
         (rvas[ord_sz_idx], bytes(insns[ord_sz_idx].bytes), _find_imm32_offset(insns[ord_sz_idx].bytes, 19 * ORD_RECORD), "ord_size", 0),
         (rvas[ord2_idx], bytes(insns[ord2_idx].bytes), _find_imm32_offset(insns[ord2_idx].bytes, ORD_TABLE_RVA + 2 * ORD_RECORD), "ord_table", 2 * ORD_RECORD),
         (rvas[ord2w_idx], bytes(insns[ord2w_idx].bytes), _find_imm32_offset(insns[ord2w_idx].bytes, ORD_TABLE_RVA + 2 * ORD_RECORD + 6), "ord_table", 2 * ORD_RECORD + 6),
@@ -144,21 +155,21 @@ def discover(dll_text, dll_base, text_rva=0x1000, bss_range=None):
         for i in ord_cal_hits
     ]
 
-    # 2. Calibre table reader loop (cmp reg, 0x15) and the 5 BSS double[21] table bases.
+    # 2. Calibre table reader loop (cmp reg, 0x15) and the 5..8 BSS double[21] table bases.
     reader_cmp_idx = find_near(
-        gt2_18_idx, 5, 50,
+        gt2_extra_idx, 5, 65,
         lambda j, x: j + 1 < n and _is_cmp_reg_imm8(x.bytes, 0x15) and insns[j + 1].mnemonic == "jne",
         "reader loop cmp 0x15",
     )
     bss_bases = []
-    for j in range(gt2_18_idx, reader_cmp_idx):
+    for j in range(gt2_extra_idx, reader_cmp_idx):
         ins = insns[j]
         if ins.mnemonic == "fstp" and "*8 + 0x" in ins.op_str and len(ins.bytes) == 7:
             va = struct.unpack_from("<I", ins.bytes, 3)[0]
             if va not in bss_bases:
                 bss_bases.append(va)
-    if len(bss_bases) != TABLE_COUNT:
-        raise ValueError(f"Naval Guns +.dll: expected {TABLE_COUNT} BSS double[21] tables, found {len(bss_bases)}.")
+    if not (MIN_TABLE_COUNT <= len(bss_bases) <= MAX_TABLE_COUNT):
+        raise ValueError(f"Naval Guns +.dll: expected {MIN_TABLE_COUNT}..{MAX_TABLE_COUNT} BSS double[21] tables, found {len(bss_bases)}.")
     if bss_range:
         blo, bhi = bss_range
         for va in bss_bases:
